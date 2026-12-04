@@ -212,6 +212,10 @@ local setPage = function() end
 local persist = {
 	url = "https://raw.githubusercontent.com/ceguq/the_forge_v1/main/the_forge_v1.lua",
 	file = "forge_state.json",
+	-- Penanda sesi: satu nilai unik per kali script dimuat. Dipakai agar
+	-- auto-resume tidak menyalakan ulang mode yang baru saja dinyalakan
+	-- oleh sesi INI (penyebab Raid menyala sendiri setelah OFF).
+	session = tostring(os.time()) .. "-" .. tostring(math.random(100000, 999999)),
 }
 
 function persist.available()
@@ -228,6 +232,7 @@ function persist.save(mode)
 
 	local body = table.concat({
 		"mode=" .. tostring(mode or "off"),
+		"session=" .. tostring(persist.session),
 		"tier=" .. tostring(cfg.tier or 4),
 		"raidTier=" .. tostring(cfg.raidTier or 1),
 		"raidRetry=" .. tostring(cfg.raidRetry and "true" or "false"),
@@ -1378,9 +1383,21 @@ local alive = true
 local function unload()
 	if not alive then return end
 	alive = false
+
+	-- Matikan KEDUA mesin. Sebelumnya hanya arenaStop yang dipanggil,
+	-- sehingga loop raid tetap hidup setelah script dimuat ulang.
+	-- Akibatnya setiap eksekusi baru menambah satu mesin lagi dan game
+	-- menjadi lag parah (penyebab "lokal aman, loadstring lag").
+	if raidStop then pcall(raidStop) end
 	if arenaStop then pcall(arenaStop) end
+
 	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-	table.clear(conns)
+	-- table.clear hanya ada di Luau; jaga kompatibilitas.
+	if table.clear then
+		table.clear(conns)
+	else
+		for i = #conns, 1, -1 do conns[i] = nil end
+	end
 	pcall(function() gui:Destroy() end)
 	if genv.__OrvixUnload == unload then genv.__OrvixUnload = nil end
 end
@@ -1782,15 +1799,35 @@ end
 --   3. VIM SendMouseButtonEvent   -> klik sintetis di titik bebas panel
 --
 -- VIM TIDAK memindahkan kursor OS. Itu sebabnya orvix terasa aman.
+-- Cache remote serangan per Tool.
+--
+-- Versi lama memanggil tool:GetDescendants() SETIAP ayunan (4x/detik).
+-- Senjata seperti Hell Slayer punya ratusan part, sehingga pemindaian itu
+-- mahal dan ikut menyebabkan lag. Daftar remote sekarang diambil sekali
+-- per Tool, lalu dipakai ulang selama Tool-nya sama.
+local swingCacheTool, swingCacheRemotes = nil, nil
+
+local function weaponRemotes(tool)
+	if swingCacheTool == tool and swingCacheRemotes then
+		return swingCacheRemotes
+	end
+	local list = {}
+	for _, remote in ipairs(tool:GetDescendants()) do
+		if remote:IsA("RemoteEvent") then
+			list[#list + 1] = remote
+		end
+	end
+	swingCacheTool, swingCacheRemotes = tool, list
+	return list
+end
+
 function weapon.swing()
 	local tool = weapon.held()
 
 	if tool then
 		pcall(function() tool:Activate() end)
-		for _, remote in ipairs(tool:GetDescendants()) do
-			if remote:IsA("RemoteEvent") then
-				pcall(function() remote:FireServer() end)
-			end
+		for _, remote in ipairs(weaponRemotes(tool)) do
+			pcall(function() remote:FireServer() end)
 		end
 	end
 
@@ -3430,12 +3467,20 @@ pcall(persist.queueRejoin)
 -- state dari sesi sebelumnya dibaca. Bila sebelumnya Asura atau Raid
 -- sedang jalan, mesin dinyalakan lagi otomatis tanpa perlu klik.
 --
+-- PENTING: auto-resume hanya untuk state dari SESI SEBELUMNYA.
+-- Bug yang pernah terjadi: state yang ditulis sesi INI (karena pengguna
+-- baru menyalakan Raid) ikut terbaca, sehingga setelah OFF/Unload Raid
+-- menyala sendiri lagi. Penanda sesi mencegah itu.
+--
 -- Tunggu karakter siap dulu: di place baru Character bisa belum ada.
 task.spawn(function()
 	if not persist.available() then return end
 
 	local st = persist.read()
 	if not st or not st.mode or st.mode == "off" then return end
+
+	-- Abaikan state yang ditulis oleh sesi ini sendiri.
+	if st.session == persist.session then return end
 
 	-- Pulihkan pengaturan yang tersimpan.
 	if tonumber(st.tier) then cfg.tier = tonumber(st.tier) end
@@ -3461,10 +3506,20 @@ task.spawn(function()
 
 	task.wait(1)
 
-	if st.mode == "raid" then
+	-- Cek ULANG state tepat sebelum menyalakan. Selama jeda di atas,
+	-- pengguna bisa saja menekan OFF (yang menghapus file state).
+	local st2 = persist.read()
+	if not st2 or st2.mode ~= st.mode then
+		logForge("Rejoin: state berubah/terhapus, auto-resume dibatalkan")
+		return
+	end
+
+	if st2.mode == "raid" then
+		if raid.running then return end
 		logForge("Rejoin: melanjutkan mode Raid")
 		if raidStart then pcall(raidStart) end
-	elseif st.mode == "asura" then
+	elseif st2.mode == "asura" then
+		if RUNNING then return end
 		logForge("Rejoin: melanjutkan mode Asura")
 		if arenaStart then pcall(arenaStart) end
 	end
