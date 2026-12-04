@@ -170,7 +170,7 @@ local setPage = function() end
 -- Tanpa URL, rejoin tidak bisa jalan karena sesi baru tidak punya
 -- sumber kode untuk dijalankan.
 local persist = {
-	url = "", -- contoh: "https://raw.githubusercontent.com/user/repo/main/the_forge_v1.lua"
+	url = "https://raw.githubusercontent.com/ceguq/the_forge_v1/main/the_forge_v1.lua",
 	file = "forge_state.json",
 }
 
