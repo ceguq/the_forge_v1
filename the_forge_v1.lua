@@ -1759,7 +1759,24 @@ end
 
 -- Titik klik ayunan. Disamakan dengan orvix.lua: bawah-tengah 0.78 lebih
 -- dulu, karena panel biasanya berdiri di tengah/bawah 0.6.
+-- Titik klik ayunan.
+--
+-- BUG LAG: versi lama menelusuri SELURUH PlayerGui (GetDescendants) setiap
+-- kali dipanggil. Di The Forge, PlayerGui berisi ratusan/ribuan elemen
+-- (announcement, backpack, hotbar, boss bar, dsb). Fungsi ini dipanggil
+-- 4x/detik oleh serangan, jadi pemindaian besar itu berulang terus dan
+-- membuat frame tersendat — persis "lag saat membunuh mob".
+--
+-- Sekarang hasil pemindaian di-cache 2 detik. Titik klik jarang berubah,
+-- jadi tidak perlu dihitung ulang tiap ayunan.
+local pointCache = { at = -999, x = 0, y = 0 }
+
 function weapon.point()
+	local now = os.clock()
+	if now - pointCache.at < 2 then
+		return pointCache.x, pointCache.y
+	end
+
 	local cam = workspace.CurrentCamera
 	local v = (cam and cam.ViewportSize) or Vector2.new(1280, 720)
 	local points = {
@@ -1772,21 +1789,33 @@ function weapon.point()
 	local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
 	local function blocked(x, y)
 		if not playerGui then return false end
-		for _, obj in ipairs(playerGui:GetDescendants()) do
-			if obj:IsA("GuiObject") and obj.Visible and obj.AbsoluteSize.X > 4 then
-				local p, s = obj.AbsolutePosition, obj.AbsoluteSize
-				if x >= p.X and x <= p.X + s.X and y >= p.Y and y <= p.Y + s.Y then
-					return true
+		-- Batasi kedalaman agar tidak menelusuri seluruh pohon GUI.
+		local function walk(node, depth)
+			if depth > 6 then return false end
+			for _, obj in ipairs(node:GetChildren()) do
+				if obj:IsA("GuiObject") and obj.Visible and obj.AbsoluteSize.X > 4 then
+					local p, s = obj.AbsolutePosition, obj.AbsoluteSize
+					if x >= p.X and x <= p.X + s.X and y >= p.Y and y <= p.Y + s.Y then
+						return true
+					end
 				end
+				if walk(obj, depth + 1) then return true end
 			end
+			return false
 		end
-		return false
+		return walk(playerGui, 0)
 	end
 
+	local rx, ry = points[1][1], points[1][2]
 	for _, pt in ipairs(points) do
-		if not blocked(pt[1], pt[2]) then return pt[1], pt[2] end
+		if not blocked(pt[1], pt[2]) then
+			rx, ry = pt[1], pt[2]
+			break
+		end
 	end
-	return points[1][1], points[1][2]
+
+	pointCache.at, pointCache.x, pointCache.y = now, rx, ry
+	return rx, ry
 end
 
 
@@ -2947,8 +2976,73 @@ local function raidIsDummy(name)
 		or string.find(n, "training", 1, true) ~= nil
 end
 
+-- Cari mob raid terdekat.
+--
+-- FIX LAG PALING BESAR: versi lama memakai workspace:GetDescendants(),
+-- yang menelusuri SELURUH isi map (ribuan objek: terrain, dekorasi, part,
+-- efek). Itu dilakukan tiap 0,4 detik, dan lebih sering saat mob banyak.
+-- Di The Forge, ini penyebab utama frame tersendat saat membunuh mob.
+--
+-- Sekarang hanya folder yang mungkin berisi mob yang diperiksa:
+--   Workspace.Living  (tempat mob/bos biasanya)
+--   Workspace         (anak langsung, untuk kasus mob di root)
+-- Bila tidak ditemukan, baru jatuh ke pemindaian penuh sebagai upaya
+-- terakhir — dan itu pun dibatasi maksimal sekali tiap 2 detik.
+local MOB_FOLDERS = { "Living", "Mobs", "Mob", "Enemies", "Monsters" }
+local lastFullScanAt = 0
+
+local function raidScanContainer(container, rootPos, radius, best, bestDist)
+	if not container then return best, bestDist end
+	for _, obj in ipairs(container:GetChildren()) do
+		if obj:IsA("Model") then
+			local hum = obj:FindFirstChildOfClass("Humanoid")
+			local part = obj:FindFirstChild("Head") or obj:FindFirstChild("HumanoidRootPart")
+			if hum and part and hum.Health > 0 and not raidIsDummy(obj.Name) then
+				local lower = string.lower(obj.Name)
+				local isTarget = false
+				for _, kw in ipairs(RAID_KEYWORDS) do
+					if string.find(lower, kw, 1, true) then
+						isTarget = true
+						break
+					end
+				end
+				if isTarget then
+					local mobPos = part.Position
+					if math.abs(rootPos.Y - mobPos.Y) <= raid.maxHeightDiff then
+						local d = (rootPos - mobPos).Magnitude
+						if d < bestDist then
+							bestDist = d
+							best = obj
+						end
+					end
+				end
+			end
+		end
+	end
+	return best, bestDist
+end
+
 local function raidFindMob(rootPos, radius)
 	local best, bestDist = nil, radius
+
+	-- 1. Folder khusus mob (cepat, biasanya cukup).
+	for _, folderName in ipairs(MOB_FOLDERS) do
+		local folder = workspace:FindFirstChild(folderName)
+		if folder then
+			best, bestDist = raidScanContainer(folder, rootPos, radius, best, bestDist)
+		end
+	end
+	if best then return best end
+
+	-- 2. Anak langsung workspace (mob yang tidak di dalam folder).
+	best, bestDist = raidScanContainer(workspace, rootPos, radius, best, bestDist)
+	if best then return best end
+
+	-- 3. Pemindaian penuh, maksimal tiap 2 detik.
+	local now = os.clock()
+	if now - lastFullScanAt < 2 then return nil end
+	lastFullScanAt = now
+
 	for _, obj in ipairs(workspace:GetDescendants()) do
 		if obj:IsA("Model") and obj ~= LocalPlayer.Character then
 			local hum = obj:FindFirstChildOfClass("Humanoid")
@@ -2983,15 +3077,17 @@ local function raidAttackOnce(mob)
 	local tool = weapon.held()
 	if not tool then return end
 	pcall(function() tool:Activate() end)
-	for _, remote in ipairs(tool:GetDescendants()) do
-		if remote:IsA("RemoteEvent") then
-			pcall(function() remote:FireServer(mob) end)
-			pcall(function() remote:FireServer() end)
-		end
+
+	-- FIX LAG: jangan GetDescendants() tiap ayunan (4x/detik).
+	-- Daftar remote di-cache per Tool dan dipakai ulang.
+	for _, remote in ipairs(weaponRemotes(tool)) do
+		pcall(function() remote:FireServer(mob) end)
+		pcall(function() remote:FireServer() end)
 	end
 
 	local vim = game:GetService("VirtualInputManager")
 	if not vim then return end
+	-- weapon.point() sudah punya cache internal, jadi aman dipanggil.
 	local x, y = weapon.point()
 	pcall(function()
 		vim:SendMouseMoveEvent(x, y, game)
