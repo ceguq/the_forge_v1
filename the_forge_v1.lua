@@ -168,6 +168,11 @@ local cfg = {
 	faceDown = true,
 	-- Senjata & ayunan otomatis.
 	autoWeapon = true,
+	-- Nyalakan mesin otomatis setelah pindah place?
+	-- Default FALSE. Kalau true, mode terakhir (Asura/Raid) dinyalakan
+	-- sendiri saat script dimuat ulang. Itu bisa membuat tombol Raid
+	-- ditolak karena Asura nyala duluan.
+	autoResume = false,
 	autoSwing = true,
 	swingDelay = 0.35,
 	-- Raid: hanya UI untuk sekarang, belum ada logika.
@@ -3565,15 +3570,26 @@ pcall(persist.queueRejoin)
 -- AUTO-RESUME setelah pindah place
 -- ------------------------------------------------------------
 -- Saat script dimuat ulang di place baru (arena raid / guild / pulau),
--- state dari sesi sebelumnya dibaca. Bila sebelumnya Asura atau Raid
--- sedang jalan, mesin dinyalakan lagi otomatis tanpa perlu klik.
+-- pengaturan dari sesi sebelumnya dipulihkan (Height, Speed, Scan, Tier).
 --
--- PENTING: auto-resume hanya untuk state dari SESI SEBELUMNYA.
--- Bug yang pernah terjadi: state yang ditulis sesi INI (karena pengguna
--- baru menyalakan Raid) ikut terbaca, sehingga setelah OFF/Unload Raid
--- menyala sendiri lagi. Penanda sesi mencegah itu.
+-- PENTING: mesin TIDAK dinyalakan otomatis kecuali cfg.autoResume = true.
 --
--- Tunggu karakter siap dulu: di place baru Character bisa belum ada.
+-- Bug yang pernah terjadi: auto-resume selalu menyalakan mode terakhir.
+-- Kalau pemain sebelumnya memakai Asura, setiap reload akan menyalakan
+-- Asura lagi. Akibatnya tombol Raid selalu ditolak ("Asura masih
+-- berjalan") dan log menampilkan "Gagal mencapai portal" berulang —
+-- padahal pemain sedang menyalakan Raid.
+--
+-- Default sekarang: hanya pulihkan pengaturan, jangan nyalakan mesin.
+local function persistRestoreSettings(st)
+	if tonumber(st.tier) then cfg.tier = tonumber(st.tier) end
+	if tonumber(st.raidTier) then cfg.raidTier = tonumber(st.raidTier) end
+	if tonumber(st.height) then cfg.glideHeight = tonumber(st.height) end
+	if tonumber(st.speed) then cfg.glideSpeed = tonumber(st.speed) end
+	if tonumber(st.scan) then cfg.scanRadius = tonumber(st.scan) end
+	if st.raidRetry == "true" then cfg.raidRetry = true end
+end
+
 task.spawn(function()
 	if not persist.available() then return end
 
@@ -3583,13 +3599,12 @@ task.spawn(function()
 	-- Abaikan state yang ditulis oleh sesi ini sendiri.
 	if st.session == persist.session then return end
 
-	-- Pulihkan pengaturan yang tersimpan.
-	if tonumber(st.tier) then cfg.tier = tonumber(st.tier) end
-	if tonumber(st.raidTier) then cfg.raidTier = tonumber(st.raidTier) end
-	if tonumber(st.height) then cfg.glideHeight = tonumber(st.height) end
-	if tonumber(st.speed) then cfg.glideSpeed = tonumber(st.speed) end
-	if tonumber(st.scan) then cfg.scanRadius = tonumber(st.scan) end
-	if st.raidRetry == "true" then cfg.raidRetry = true end
+	persistRestoreSettings(st)
+
+	if not cfg.autoResume then
+		logForge("Rejoin: pengaturan dipulihkan (mesin tidak dinyalakan otomatis)")
+		return
+	end
 
 	-- Tunggu karakter dan bos/mob tersedia.
 	local waited = 0
