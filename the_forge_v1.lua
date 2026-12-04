@@ -237,6 +237,37 @@ function persist.queueRejoin()
 	return pcall(fn, payload)
 end
 
+-- Catatan boot lintas place: ditulis setiap kali script dimuat, apa pun
+-- modenya. Berguna untuk membuktikan apakah queue_on_teleport benar-benar
+-- menjalankan script di place baru, dan untuk melihat place mana yang
+-- dikunjungi.
+function persist.logBoot()
+	if not persist.available() then return end
+	local w = genv.writefile or _G.writefile
+	local r = genv.readfile or _G.readfile
+	local f = genv.isfile or _G.isfile
+
+	local body = ""
+	if type(f) == "function" then
+		local ok, exists = pcall(f, "forge_boot.log")
+		if ok and exists then
+			local okr, prev = pcall(r, "forge_boot.log")
+			if okr and type(prev) == "string" then body = prev end
+		end
+	end
+
+	-- Simpan maksimal 40 baris terakhir agar file tidak membengkak.
+	local lines = {}
+	for line in string.gmatch(body, "[^\n]+") do lines[#lines + 1] = line end
+	while #lines >= 40 do table.remove(lines, 1) end
+
+	lines[#lines + 1] = string.format("%s  boot  place=%s  mode=%s",
+		os.date("%Y-%m-%d %H:%M:%S"), tostring(game.PlaceId),
+		tostring((persist.read() or {}).mode))
+
+	pcall(w, "forge_boot.log", table.concat(lines, "\n"))
+end
+
 -- ===== ACTIONS (key = nama toggle / slider / pilihan) =====
 local ACTIONS = {
 	-- Combat
@@ -1179,6 +1210,30 @@ buttonRow(bRejoin, "UJI QUEUE", function()
 		logForge("Rejoin: URL belum diisi di baris SCRIPT_URL")
 	else
 		persist.queueRejoin()
+	end
+end)
+
+-- Baca catatan boot lintas place. Ini pembeda utama:
+--   * baris baru muncul setelah pindah place -> script benar-benar dijalankan
+--     ulang, jadi masalahnya di auto-resume/state.
+--   * baris tidak bertambah -> queue_on_teleport tidak menjalankan apa pun.
+buttonRow(bRejoin, "CEK BOOT LOG", function()
+	if not persist.available() then
+		logForge("Boot log: file API tidak tersedia")
+		return
+	end
+	local r = genv.readfile or _G.readfile
+	local ok, data = pcall(r, "forge_boot.log")
+	if not ok or type(data) ~= "string" or data == "" then
+		logForge("Boot log: belum ada catatan")
+		return
+	end
+
+	local lines = {}
+	for line in string.gmatch(data, "[^\n]+") do lines[#lines + 1] = line end
+	logForge("Boot log: " .. #lines .. " entri")
+	for i = math.max(1, #lines - 4), #lines do
+		logForge("  " .. lines[i])
 	end
 end)
 
@@ -2942,6 +2997,24 @@ arenaStop = stopLoop
 -- ===== MULAI =====
 setPage("General")
 setOpen(true)
+
+-- Catat boot ini. Kalau setelah pindah place baris baru tidak muncul di
+-- forge_boot.log, berarti script memang tidak dijalankan ulang dan
+-- masalahnya ada di queue_on_teleport, bukan di kode ini.
+pcall(persist.logBoot)
+
+-- PENTING: pasang antrean rejoin SETIAP kali script dijalankan, bukan
+-- hanya saat Asura/Raid dinyalakan.
+--
+-- BUG yang pernah terjadi: queueRejoin hanya dipanggil di dalam
+-- arenaStart/raidStart. Akibatnya, kalau pemain menjalankan script lalu
+-- langsung pindah place tanpa menyalakan mode apa pun, antrean belum
+-- pernah dipasang dan UI tidak muncul lagi di place baru.
+--
+-- Antrean bersifat "sekali pakai" di banyak executor. Karena script ini
+-- dijalankan ulang di tiap place, baris ini otomatis memasang antrean
+-- untuk perpindahan berikutnya.
+pcall(persist.queueRejoin)
 
 -- ------------------------------------------------------------
 -- AUTO-RESUME setelah pindah place
