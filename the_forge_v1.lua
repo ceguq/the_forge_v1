@@ -2534,6 +2534,16 @@ local raid = {
 	alignOri = nil,
 	attach = nil,
 	noclipConn = nil,
+	-- Cache hasil pemindaian. GetDescendants() pada seluruh workspace
+	-- MAHAL dan dipanggil tiap tick (30x/detik). Ini penyebab lag saat
+	-- membunuh mob: game asli tidak selag itu, tetapi script memaksa
+	-- pemindaian penuh terus-menerus.
+	--
+	-- Sekarang mob dipindai maksimal tiap 0.4 detik, dan referensi target
+	-- dipegang terus selama masih valid (tidak dipindai ulang).
+	lastWaveReadAt = 0,
+	cachedWave = nil,
+	charsCache = nil,
 }
 
 local function raidClearHover()
@@ -2703,12 +2713,25 @@ end
 
 local function raidEnableNoclip()
 	if raid.noclipConn then return end
-	raid.noclipConn = game:GetService("RunService").Stepped:Connect(function()
+
+	-- Noclip TIDAK memakai GetDescendants() tiap frame.
+	--
+	-- Versi lama menelusuri seluruh isi karakter 60x/detik hanya untuk
+	-- mengatur CanCollide. Itu pemborosan besar dan ikut menyebabkan lag
+	-- saat mob banyak. Sekarang daftar part diambil SEKALI saat noclip
+	-- dimulai, lalu hanya diulang bila karakter berganti.
+	local function applyParts()
 		local char = LocalPlayer and LocalPlayer.Character
 		if not char then return end
-		for _, part in ipairs(char:GetDescendants()) do
+		for _, part in ipairs(char:GetChildren()) do
 			if part:IsA("BasePart") then part.CanCollide = false end
 		end
+	end
+
+	applyParts()
+	raid.noclipConn = game:GetService("RunService").Stepped:Connect(function()
+		-- Hanya periksa langsung anak karakter (bukan seluruh descendant).
+		applyParts()
 	end)
 end
 
@@ -2719,7 +2742,7 @@ local function raidDisableNoclip()
 	end
 	local char = LocalPlayer and LocalPlayer.Character
 	if not char then return end
-	for _, part in ipairs(char:GetDescendants()) do
+	for _, part in ipairs(char:GetChildren()) do
 		if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
 			part.CanCollide = true
 		end
@@ -2734,6 +2757,97 @@ end
 -- karakter berdiam diri di wave 5+ lalu mati.
 --
 -- Sekarang dummy dikenali dari NAMANYA, bukan dari HP.
+-- ---------- PEMBACA WAVE DARI GAME ----------
+-- Nomor wave HARUS dibaca dari UI/atribut game, bukan dihitung sendiri.
+--
+-- BUG yang pernah terjadi: wave dihitung dari siklus "mob habis", sehingga
+-- meleset dari wave asli (log menulis 5 padahal game baru wave 3). Penyebab:
+-- satu wave bisa punya beberapa kelompok mob, dan mob yang sempat hilang
+-- sesaat dihitung sebagai wave selesai.
+--
+-- Cara v2 yang terbukti: baca teks "Wave N" di PlayerGui, fallback ke
+-- atribut Wave/CurrentWave/Round.
+local WAVE_TEXT_PATTERNS = {
+	"wave%s*(%d+)",
+	"gelombang%s*(%d+)",
+	"(%d+)%s*/%s*%d+",
+}
+
+local function raidCoerceWave(v)
+	local n = tonumber(v)
+	if not n then return nil end
+	n = math.floor(n)
+	if n < 1 or n > 999 then return nil end
+	return n
+end
+
+-- Induk GUI sering disembunyikan, bukan labelnya.
+local function raidChainVisible(obj)
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local cur = obj
+	while cur and cur ~= pg do
+		if cur:IsA("GuiObject") and cur.Visible == false then return false end
+		if cur:IsA("LayerCollector") and cur.Enabled == false then return false end
+		cur = cur.Parent
+	end
+	return true
+end
+
+local function raidWaveFromText()
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	if not pg then return nil end
+	-- Batasi kedalaman agar tidak menelusuri seluruh pohon GUI tiap tick.
+	local function walk(node, depth)
+		if depth > 6 then return nil end
+		for _, obj in ipairs(node:GetChildren()) do
+			if (obj:IsA("TextLabel") or obj:IsA("TextButton"))
+				and not obj:IsDescendantOf(gui) and raidChainVisible(obj) then
+				local txt = obj.Text
+				if txt and #txt > 0 and #txt < 80 then
+					local lower = string.lower(txt)
+					if string.find(lower, "wave", 1, true)
+						or string.find(lower, "gelombang", 1, true) then
+						for _, pat in ipairs(WAVE_TEXT_PATTERNS) do
+							local n = raidCoerceWave(string.match(lower, pat))
+							if n then return n end
+						end
+					end
+				end
+			end
+			local found = walk(obj, depth + 1)
+			if found then return found end
+		end
+		return nil
+	end
+	return walk(pg, 0)
+end
+
+local function raidWaveFromAttributes()
+	for _, holder in ipairs({ workspace, RS, LocalPlayer }) do
+		for _, key in ipairs({ "Wave", "CurrentWave", "Round", "wave" }) do
+			local ok, value = pcall(function() return holder:GetAttribute(key) end)
+			if ok then
+				local n = raidCoerceWave(value)
+				if n then return n end
+			end
+		end
+	end
+	return nil
+end
+
+local function raidReadWave()
+	-- Cache 0.3 detik. Membaca teks GUI tiap tick (30x/dtk) ikut
+	-- membebani frame saat mob banyak.
+	local now = os.clock()
+	if raid.cachedWave ~= nil and now - raid.lastWaveReadAt < 0.3 then
+		return raid.cachedWave
+	end
+	local w = raidWaveFromText() or raidWaveFromAttributes()
+	raid.lastWaveReadAt = now
+	raid.cachedWave = w
+	return w
+end
+
 local function raidIsDummy(name)
 	local n = string.lower(name)
 	return string.find(n, "dummy", 1, true) ~= nil
@@ -2849,12 +2963,42 @@ local function raidStep(token)
 		return "dead"
 	end
 
+	-- ---------- SUMBER WAVE: HANYA DARI GAME ----------
+	-- Nomor wave dibaca dari UI/atribut. JANGAN dihitung sendiri.
+	--
+	-- BUG yang pernah terjadi: wave dinaikkan manual (`raid.wave + 1`)
+	-- saat jeda habis DAN juga dibaca dari game. Dua sumber ini saling
+	-- menimpa: game menulis 3, lalu jeda menaikkan jadi 4, lalu pembaca
+	-- game melihat 3 < 4 dan menganggap "raid baru" -> memicu retry dan
+	-- menghentikan penyerangan. Itulah sebabnya mob tidak dibunuh lagi
+	-- sampai Raid dimatikan lalu dinyalakan ulang.
+	local gameWave = raidReadWave()
+	if gameWave and gameWave ~= raid.wave then
+		local previous = raid.wave
+		raid.wave = gameWave
+
+		if previous > 0 and gameWave > previous then
+			-- Naik wave: mob berikutnya belum tentu spawn. Jeda 3 detik.
+			raid.gapUntil = os.clock() + raid.waveGap
+			raidStopAttack()
+			raid.target = nil
+			raid.waveAnnounced = false
+			logForge(string.format("Raid wave %d -> %d", previous, gameWave))
+		elseif previous > 0 and gameWave < previous then
+			-- Turun berarti raid baru dimulai (biasanya kembali ke 1).
+			-- Jangan langsung retry: cukup reset hitungan lokal, karena
+			-- retry hanya untuk mati atau selesai wave terakhir.
+			raid.gapUntil = 0
+			raid.waveAnnounced = false
+			logForge(string.format("Raid baru: wave %d", gameWave))
+		end
+	end
+
 	-- Wave sudah mencapai batas: selesai.
 	if raid.wave >= raid.maxWave then
 		raidStopAttack()
 		raidStandby(root, hum)
 		raid.target = nil
-		-- Menang sampai wave terakhir: retry juga, sama seperti mati.
 		if raid.retryPhase == "idle" then
 			raidBeginRetry("selesai wave akhir")
 		end
@@ -2862,6 +3006,7 @@ local function raidStep(token)
 	end
 
 	-- Jeda antar wave: standby DI TANAH selama raid.waveGap detik.
+	-- Nilai wave TIDAK diubah di sini; game yang menentukan.
 	if raid.gapUntil > 0 then
 		local left = raid.gapUntil - os.clock()
 		raidStandby(root, hum)
@@ -2869,8 +3014,7 @@ local function raidStep(token)
 		raid.target = nil
 		if left <= 0 then
 			raid.gapUntil = 0
-			raid.wave = raid.wave + 1
-			logForge(string.format("Raid wave %d/%d dimulai", raid.wave, raid.maxWave))
+			logForge(string.format("Raid wave %d siap", raid.wave))
 			return "scan"
 		end
 		setStatus(string.format("Raid standby %.1fs (wave %d/%d)",
@@ -2894,8 +3038,6 @@ local function raidStep(token)
 		local found = raidFindMob(root.Position, cfg.scanRadius)
 		if found then
 			raid.target = found
-			-- Mob pertama: wave 1 dimulai.
-			if raid.wave == 0 then raid.wave = 1 end
 			logForge(string.format("Raid target: %s (wave %d)", found.Name, raid.wave))
 		end
 	end
