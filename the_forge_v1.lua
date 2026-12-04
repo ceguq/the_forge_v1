@@ -1,0 +1,2991 @@
+--[[
+	Auto The Forge | Orvix
+	Satu script, 100% lewat kode. Jalankan lewat executor.
+]]
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local LocalPlayer = Players.LocalPlayer
+
+local okG, g = pcall(function() return getgenv() end)
+local genv = (okG and g) or _G
+
+-- Bersihkan instance lama (koneksi lama diputus lewat __OrvixUnload)
+pcall(function()
+	if genv.__OrvixUnload then genv.__OrvixUnload() end
+end)
+
+local function candidateParents()
+	local list = {}
+	if gethui then
+		local ok, h = pcall(gethui)
+		if ok and h then list[#list + 1] = h end
+	end
+	local ok, cg = pcall(function() return game:GetService("CoreGui") end)
+	if ok and cg then list[#list + 1] = cg end
+	local pg = LocalPlayer and (LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 5))
+	if pg then list[#list + 1] = pg end
+	return list
+end
+
+for _, p in ipairs(candidateParents()) do
+	pcall(function()
+		local old = p:FindFirstChild("OrvixUI")
+		if old then old:Destroy() end
+	end)
+end
+
+-- ===== KONEKSI, PALET, HELPER =====
+local conns = {}
+local function track(c) conns[#conns + 1] = c return c end
+
+local C = {
+	bg     = Color3.fromRGB(11, 12, 14),
+	panel  = Color3.fromRGB(16, 18, 20),
+	card   = Color3.fromRGB(26, 28, 31),
+	hover  = Color3.fromRGB(33, 36, 40),
+	line   = Color3.fromRGB(42, 45, 49),
+	ink    = Color3.fromRGB(242, 242, 240),
+	muted  = Color3.fromRGB(138, 141, 146),
+	accent = Color3.fromRGB(43, 179, 238),
+	danger = Color3.fromRGB(239, 68, 68),
+}
+
+local function new(class, props, children)
+	local o = Instance.new(class)
+	if o:IsA("GuiObject") then o.BorderSizePixel = 0 end
+	if o:IsA("GuiButton") then o.AutoButtonColor = false end
+	local parent
+	for k, v in pairs(props or {}) do
+		if k == "Parent" then parent = v else o[k] = v end
+	end
+	for _, ch in ipairs(children or {}) do ch.Parent = o end
+	if parent then o.Parent = parent end
+	return o
+end
+
+local function corner(parent, r)
+	return new("UICorner", {CornerRadius = UDim.new(0, r), Parent = parent})
+end
+
+local function stroke(parent, color, thickness)
+	return new("UIStroke", {
+		Color = color or C.line,
+		Thickness = thickness or 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		Parent = parent,
+	})
+end
+
+local function label(parent, text, size, color, bold, props)
+	local p = {
+		Parent = parent,
+		BackgroundTransparency = 1,
+		Text = text,
+		TextSize = size or 13,
+		TextColor3 = color or C.ink,
+		Font = bold and Enum.Font.GothamBold or Enum.Font.GothamMedium,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Center,
+		Size = UDim2.fromScale(1, 1),
+	}
+	for k, v in pairs(props or {}) do p[k] = v end
+	return new("TextLabel", p)
+end
+
+local function tween(o, props, t)
+	local tw = TweenService:Create(o, TweenInfo.new(t or 0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props)
+	tw:Play()
+	return tw
+end
+
+local function hover(btn, target, normal, over)
+	track(btn.MouseEnter:Connect(function() tween(target, {BackgroundColor3 = over}, 0.1) end))
+	track(btn.MouseLeave:Connect(function() tween(target, {BackgroundColor3 = normal}, 0.1) end))
+end
+
+-- ===== KONFIGURASI RUNTIME =====
+-- Nilai awal harus sama dengan default kontrol di halaman Combat, karena
+-- set() memanggil ACTIONS saat UI dibangun.
+local cfg = {
+	scanRadius = 200,
+	tier = 4,
+	-- Dodge: menjauh saat HP karakter rendah.
+	dodge = false,
+	dodgeHp = 25,      -- persen HP karakter
+	dodgeDist = 40,    -- studs menjauh
+	-- Anti fall: angkat karakter bila jatuh melewati batas.
+	antiFall = true,
+	fallLimit = 100,   -- Y di bawah -nilai ini dianggap jatuh
+	fallLift = 50,     -- Y tujuan setelah diangkat
+	-- Melayang menghampiri bos (bukan teleport instan).
+	glide = true,
+	glideHeight = 10,
+	glideSpeed = 35,
+	engageRange = 14,
+	faceDown = true,
+	-- Senjata & ayunan otomatis.
+	autoWeapon = true,
+	autoSwing = true,
+	swingDelay = 0.35,
+	-- Raid: hanya UI untuk sekarang, belum ada logika.
+	raid = false,
+	raidTier = 1,
+	raidRetry = false,
+}
+
+-- Pilihan tier Asura di gate. UI menampilkan nomor, engine memakai angkanya.
+local TIERS = {"Tier 1", "Tier 2", "Tier 3", "Tier 4"}
+
+-- Pilihan tier Raid 1..15. Belum ada logika: isinya hanya UI.
+local RAID_TIERS = {}
+for i = 1, 15 do RAID_TIERS[i] = "Tier " .. i end
+
+-- Deklarasi maju: ACTIONS dibuat sebelum mesin arena didefinisikan.
+local arenaStart, arenaStop
+local raidStart, raidStop
+local setStatusText = function() end
+local setStateText = function() end
+local setKillText = function() end
+local setLogText = function() end
+local asuraToggleRef
+local setStatus = function() end
+local logForge = function() end
+local setPage = function() end
+
+-- ------------------------------------------------------------
+-- REJOIN & STATE PERSISTEN
+-- ------------------------------------------------------------
+-- The Forge memakai beberapa place: pulau utama, arena raid, pulau guild.
+-- Setiap pindah place, SEMUA script di executor mati. Agar UI dan mesin
+-- muncul lagi sendiri, state disimpan ke file lalu script diantrekan
+-- untuk dijalankan ulang lewat queue_on_teleport.
+--
+-- Velocity mendukung writefile, readfile, isfile, delfile,
+-- queue_on_teleport, queueonteleport, request (sudah diverifikasi).
+--
+-- SYARAT: isi `url` dengan URL tempat script ini di-host.
+-- Tanpa URL, rejoin tidak bisa jalan karena sesi baru tidak punya
+-- sumber kode untuk dijalankan.
+local persist = {
+	url = "", -- contoh: "https://raw.githubusercontent.com/user/repo/main/the_forge_v1.lua"
+	file = "forge_state.json",
+}
+
+function persist.available()
+	local w = genv.writefile or _G.writefile
+	local r = genv.readfile or _G.readfile
+	return type(w) == "function" and type(r) == "function"
+end
+
+-- Simpan mode aktif + pengaturan penting. Format sederhana key=value
+-- agar tidak butuh parser JSON.
+function persist.save(mode)
+	if not persist.available() then return false end
+	local w = genv.writefile or _G.writefile
+
+	local body = table.concat({
+		"mode=" .. tostring(mode or "off"),
+		"tier=" .. tostring(cfg.tier or 4),
+		"raidTier=" .. tostring(cfg.raidTier or 1),
+		"raidRetry=" .. tostring(cfg.raidRetry and "true" or "false"),
+		"height=" .. tostring(cfg.glideHeight or 10),
+		"speed=" .. tostring(cfg.glideSpeed or 35),
+		"scan=" .. tostring(cfg.scanRadius or 200),
+		"place=" .. tostring(game.PlaceId),
+		"time=" .. tostring(os.time()),
+	}, "\n")
+
+	local ok = pcall(w, persist.file, body)
+	return ok
+end
+
+function persist.read()
+	if not persist.available() then return nil end
+	local r = genv.readfile or _G.readfile
+	local ok, data = pcall(r, persist.file)
+	if not ok or type(data) ~= "string" then return nil end
+
+	local out = {}
+	for key, value in string.gmatch(data, "([%w_]+)=([^\n]*)") do
+		out[key] = value
+	end
+	return out
+end
+
+function persist.clear()
+	local d = genv.delfile or _G.delfile
+	if type(d) == "function" then pcall(d, persist.file) end
+end
+
+-- Antrekan pemanggilan ulang script. Hanya berlaku bila url diisi.
+function persist.queueRejoin()
+	if persist.url == "" then
+		return false
+	end
+
+	local fn = genv.queue_on_teleport or _G.queue_on_teleport
+		or genv.queueonteleport or _G.queueonteleport
+	if type(fn) ~= "function" then
+		return false
+	end
+
+	local payload = string.format(
+		"pcall(function() loadstring(game:HttpGet(%q))() end)", persist.url)
+	return pcall(fn, payload)
+end
+
+-- ===== ACTIONS (key = nama toggle / slider / pilihan) =====
+local ACTIONS = {
+	-- Combat
+	["Height"]              = function(value) cfg.glideHeight = value end,
+	["Speed"]               = function(value) cfg.glideSpeed = value end,
+	["Scan Area"]           = function(value) cfg.scanRadius = value end,
+	-- Dodge
+	["Dodge saat HP habis"] = function(on) cfg.dodge = on end,
+	["Dodge di HP"]         = function(value) cfg.dodgeHp = value end,
+	["Dodge jarak"]         = function(value) cfg.dodgeDist = value end,
+	-- Anti fall
+	["Anti Fall"]           = function(on) cfg.antiFall = on end,
+	["Batas jatuh"]         = function(value) cfg.fallLimit = value end,
+	["Angkat ke"]           = function(value) cfg.fallLift = value end,
+	["Asura's"]             = function(on)
+		if on then
+			if arenaStart then arenaStart() end
+		else
+			if arenaStop then arenaStop() end
+		end
+	end,
+	["Difficulty"]          = function(value, index)
+		cfg.tier = index or 4
+	end,
+	-- Raid
+	["Raid"]                = function(on)
+		if on then
+			if raidStart then raidStart() end
+		else
+			if raidStop then raidStop() end
+		end
+	end,
+	["Raid Tier"]           = function(value, index) cfg.raidTier = index or 1 end,
+	["Auto Retry"]          = function(on) cfg.raidRetry = on end,
+}
+
+-- ===== LOGO ORVIX =====
+local LOGO_FILE = "orvix_logo_v2.png"
+-- >>> HAPUS teks TEMPEL_STRING_LOGO_YANG_SAMA_DI_SINI di bawah, lalu tempel string base64 logo yang sama persis dari script lamamu <<<
+local LOGO_B64 = [[
+TEMPEL_STRING_LOGO_YANG_SAMA_DI_SINI
+]]
+
+local function b64decode(s)
+	local chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+	local lookup = {}
+	for i = 1, 64 do lookup[chars:byte(i)] = i - 1 end
+	s = (s:gsub("[^%w%+/=]", ""))
+	local out = {}
+	for i = 1, #s, 4 do
+		local a, b, c, d = s:byte(i, i + 3)
+		local v = (lookup[a] or 0) * 262144 + (lookup[b] or 0) * 4096
+			+ (lookup[c] or 0) * 64 + (lookup[d] or 0)
+		local b1, b2, b3 = math.floor(v / 65536), math.floor(v / 256) % 256, v % 256
+		if c == 61 then
+			out[#out + 1] = string.char(b1)
+		elseif d == 61 then
+			out[#out + 1] = string.char(b1, b2)
+		else
+			out[#out + 1] = string.char(b1, b2, b3)
+		end
+	end
+	return table.concat(out)
+end
+
+local logoAsset
+local function getLogoAsset()
+	if logoAsset ~= nil then return logoAsset or nil end
+	local ok, res = pcall(function()
+		-- Kalau string logo belum ditempel, pakai fallback monogram
+		if not (writefile and (getcustomasset or getsynasset)) then return nil end
+		-- Kalau string logo belum ditempel dan file logo lama belum ada, pakai fallback monogram
+		if LOGO_B64:find("TEMPEL_STRING_LOGO", 1, true) and not (isfile and isfile(LOGO_FILE)) then return nil end
+		if not (isfile and isfile(LOGO_FILE)) then
+			writefile(LOGO_FILE, b64decode(LOGO_B64))
+		end
+		return (getcustomasset or getsynasset)(LOGO_FILE)
+	end)
+	logoAsset = (ok and res and res ~= "") and res or false
+	return logoAsset or nil
+end
+-- ===== AKHIR LOGO ORVIX =====
+
+local function monogram(parent, s)
+	local f = new("Frame", {Parent = parent, BackgroundTransparency = 1, Size = UDim2.fromOffset(s, s)})
+	local t = math.max(2, math.floor(s * 0.09))
+	local d = math.floor(s * 0.5)
+	local ring = new("Frame", {
+		Parent = f, BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(math.floor(s * 0.02), math.floor(s * 0.25)),
+		Size = UDim2.fromOffset(d, d),
+	})
+	corner(ring, d)
+	stroke(ring, C.ink, t)
+	local L = math.floor(s * 0.54)
+	local cx, cy, off = s * 0.78, s * 0.5, s * 0.09
+	for _, a in ipairs({{-1, -20}, {1, 20}}) do
+		new("Frame", {
+			Parent = f, AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = C.ink,
+			Position = UDim2.fromOffset(math.floor(cx + a[1] * off), math.floor(cy)),
+			Size = UDim2.fromOffset(t, L), Rotation = a[2],
+		})
+	end
+	return f
+end
+
+local function brandMark(parent, s)
+	local asset = getLogoAsset()
+	if asset then
+		return new("ImageLabel", {
+			Parent = parent, BackgroundTransparency = 1, Image = asset,
+			Size = UDim2.fromOffset(s, s), ScaleType = Enum.ScaleType.Fit,
+		})
+	end
+	return monogram(parent, s)
+end
+
+-- ===== SHELL JENDELA =====
+local WIN_W, WIN_H = 640, 420
+local SIDE_W, RAIL_W = 156, 52
+
+local gui = new("ScreenGui", {
+	Name = "OrvixUI", DisplayOrder = 999999, ResetOnSpawn = false,
+	IgnoreGuiInset = true, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+})
+pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
+
+local attached = false
+for _, p in ipairs(candidateParents()) do
+	local ok = pcall(function() gui.Parent = p end)
+	if ok and gui.Parent == p then attached = true break end
+end
+if not attached then
+	gui:Destroy()
+	return warn("[Orvix] Tidak ada parent GUI yang bisa dipakai.")
+end
+
+local cam = workspace.CurrentCamera
+local function viewport()
+	local a = gui.AbsoluteSize
+	if a.X <= 0 or a.Y <= 0 then a = (cam and cam.ViewportSize) or Vector2.new(1280, 720) end
+	return a
+end
+local vp = viewport()
+
+-- Ukuran dibatasi viewport supaya tidak keluar layar di HP
+local winW = math.min(WIN_W, vp.X - 24)
+local winH = math.min(WIN_H, vp.Y - 24)
+
+local win = new("Frame", {
+	Name = "Window", Parent = gui, BackgroundColor3 = C.bg, ClipsDescendants = true,
+	Size = UDim2.fromOffset(winW, winH),
+	Position = UDim2.fromOffset(math.floor((vp.X - winW) / 2), math.floor((vp.Y - winH) / 2)),
+})
+corner(win, 12)
+stroke(win, C.line, 1)
+
+local sidebar = new("Frame", {
+	Name = "Sidebar", Parent = win, BackgroundColor3 = C.panel,
+	Size = UDim2.new(0, SIDE_W, 1, 0), ClipsDescendants = true,
+})
+corner(sidebar, 12)
+new("Frame", { -- pengisi supaya sisi kanan sidebar lurus
+	Parent = sidebar, BackgroundColor3 = C.panel, AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 12, 1, 0),
+})
+new("Frame", { -- garis pemisah
+	Parent = sidebar, BackgroundColor3 = C.line, AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 1, 1, 0),
+})
+
+local content = new("Frame", {
+	Name = "Content", Parent = win, BackgroundTransparency = 1,
+	Position = UDim2.new(0, SIDE_W, 0, 0), Size = UDim2.new(1, -SIDE_W, 1, 0),
+})
+
+-- Header sidebar
+local sideHeader = new("Frame", {
+	Parent = sidebar, BackgroundTransparency = 1, Active = true, Size = UDim2.new(1, 0, 0, 52),
+})
+local mark = brandMark(sideHeader, 28)
+mark.Position = UDim2.fromOffset(12, 12)
+local wordmark = label(sideHeader, "Orvix", 14, C.ink, true, {Position = UDim2.fromOffset(48, 9), Size = UDim2.new(1, -52, 0, 18)})
+local subtitle = label(sideHeader, "Auto The Forge", 11, C.muted, false, {Position = UDim2.fromOffset(48, 27), Size = UDim2.new(1, -52, 0, 14)})
+
+-- Header konten
+local header = new("Frame", {
+	Parent = content, BackgroundTransparency = 1, Active = true, Size = UDim2.new(1, 0, 0, 48),
+})
+local titleLabel = label(header, "", 15, C.ink, true, {Position = UDim2.fromOffset(16, 0), Size = UDim2.new(1, -60, 1, 0)})
+new("Frame", {
+	Parent = header, BackgroundColor3 = C.line, AnchorPoint = Vector2.new(0, 1),
+	Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 1),
+})
+local closeBtn = new("TextButton", {
+	Parent = header, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
+	Size = UDim2.fromOffset(28, 28), BackgroundColor3 = C.hover, BackgroundTransparency = 1,
+	Text = "X", Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = C.muted,
+})
+corner(closeBtn, 6)
+track(closeBtn.MouseEnter:Connect(function()
+	closeBtn.BackgroundTransparency = 0
+	closeBtn.TextColor3 = C.danger
+end))
+track(closeBtn.MouseLeave:Connect(function()
+	closeBtn.BackgroundTransparency = 1
+	closeBtn.TextColor3 = C.muted
+end))
+
+local pageHolder = new("Frame", {
+	Parent = content, BackgroundTransparency = 1, ClipsDescendants = true,
+	Position = UDim2.fromOffset(0, 48), Size = UDim2.new(1, 0, 1, -48),
+})
+
+-- Grip resize (tiga titik di pojok kanan bawah)
+local grip = new("TextButton", {
+	Parent = win, AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -3, 1, -3),
+	Size = UDim2.fromOffset(18, 18), BackgroundTransparency = 1, Text = "", ZIndex = 10,
+})
+for _, p in ipairs({{12, 12}, {12, 6}, {6, 12}}) do
+	new("Frame", {Parent = grip, BackgroundColor3 = C.muted, Position = UDim2.fromOffset(p[1], p[2]), Size = UDim2.fromOffset(2, 2), ZIndex = 10})
+end
+
+-- Ikon kecil saat jendela disembunyikan
+local icon = new("TextButton", {
+	Name = "Icon", Parent = gui, BackgroundColor3 = C.panel, Text = "", Visible = false,
+	Position = UDim2.fromOffset(24, 24), Size = UDim2.fromOffset(44, 44),
+})
+corner(icon, 12)
+stroke(icon, C.line, 1)
+local iconMark = brandMark(icon, 28)
+iconMark.AnchorPoint = Vector2.new(0.5, 0.5)
+iconMark.Position = UDim2.fromScale(0.5, 0.5)
+
+-- ===== DRAG & RESIZE (mouse + touch) =====
+local function dragger(handle, onStart, onDelta, onEnd)
+	local active, startPos
+	track(handle.InputBegan:Connect(function(input)
+		local t = input.UserInputType
+		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+			active = input
+			startPos = input.Position
+			onStart()
+		end
+	end))
+	track(UIS.InputChanged:Connect(function(input)
+		if not active then return end
+		local t = input.UserInputType
+		if t == Enum.UserInputType.MouseMovement or (t == Enum.UserInputType.Touch and input == active) then
+			onDelta(input.Position - startPos)
+		end
+	end))
+	track(UIS.InputEnded:Connect(function(input)
+		if not active then return end
+		if input == active or (input.UserInputType == Enum.UserInputType.MouseButton1 and active.UserInputType == Enum.UserInputType.MouseButton1) then
+			active = nil
+			if onEnd then onEnd() end
+		end
+	end))
+end
+
+local function makeDraggable(handle, target, onTap)
+	local startUI, moved
+	dragger(handle,
+		function() startUI = target.Position moved = false end,
+		function(d)
+			if not moved and d.Magnitude < 4 then return end
+			moved = true
+			local v = viewport()
+			local x = math.clamp(startUI.X.Offset + d.X, -target.AbsoluteSize.X + 80, v.X - 80)
+			local y = math.clamp(startUI.Y.Offset + d.Y, 0, v.Y - 40)
+			target.Position = UDim2.fromOffset(x, y)
+		end,
+		function() if not moved and onTap then onTap() end end
+	)
+end
+
+-- Ikon kembali ke atas tengah setiap kali UI ditutup
+local function iconHome()
+	local v = viewport()
+	icon.Position = UDim2.fromOffset(math.floor((v.X - 44) / 2), 10)
+end
+iconHome()
+
+local function setOpen(v)
+	if not v then iconHome() end
+	win.Visible = v
+	icon.Visible = not v
+end
+
+makeDraggable(sideHeader, win)
+makeDraggable(header, win)
+makeDraggable(icon, icon, function() setOpen(true) end)
+
+do
+	local startSize
+	dragger(grip,
+		function() startSize = win.AbsoluteSize end,
+		function(d)
+			win.Size = UDim2.fromOffset(
+				math.clamp(startSize.X + d.X, 420, 960),
+				math.clamp(startSize.Y + d.Y, 280, 700)
+			)
+		end
+	)
+end
+
+track(closeBtn.MouseButton1Click:Connect(function() setOpen(false) end))
+
+-- ===== IKON MENU (digambar dari Frame) =====
+local function iconBase(parent)
+	local f = new("Frame", {Parent = parent, BackgroundTransparency = 1, Size = UDim2.fromOffset(16, 16)})
+	local parts = {}
+	local function part(props, round)
+		props.Parent = f
+		props.BackgroundColor3 = C.muted
+		local p = new("Frame", props)
+		if round then corner(p, round) end
+		parts[#parts + 1] = p
+		return p
+	end
+	local function setColor(col)
+		for _, p in ipairs(parts) do p.BackgroundColor3 = col end
+	end
+	return f, part, setColor
+end
+
+local ICONS = {}
+local ctr = Vector2.new(0.5, 0.5)
+
+ICONS.general = function(parent)
+	local f, part, set = iconBase(parent)
+	for _, p in ipairs({{1, 1}, {9, 1}, {1, 9}, {9, 9}}) do
+		part({Position = UDim2.fromOffset(p[1], p[2]), Size = UDim2.fromOffset(6, 6)}, 2)
+	end
+	return {Frame = f, SetColor = set}
+end
+
+-- Ikon profil: kepala (lingkaran) + bahu (busur). Bahu dipotong oleh mask
+-- supaya hanya bagian atas lingkaran yang terlihat.
+ICONS.profil = function(parent)
+	local f, part, set = iconBase(parent)
+	part({Position = UDim2.fromOffset(5, 1), Size = UDim2.fromOffset(6, 6)}, 3)
+
+	local mask = new("Frame", {
+		Parent = f, BackgroundTransparency = 1, ClipsDescendants = true,
+		Position = UDim2.fromOffset(2, 9), Size = UDim2.fromOffset(12, 6),
+	})
+	local shoulder = part({
+		Position = UDim2.fromOffset(0, 0),
+		Size = UDim2.fromOffset(12, 12),
+	}, 6)
+	shoulder.Parent = mask
+
+	return {Frame = f, SetColor = set}
+end
+
+ICONS.combat = function(parent)
+	local f, part, set = iconBase(parent)
+	part({AnchorPoint = ctr, Position = UDim2.fromOffset(9, 7), Size = UDim2.fromOffset(2, 14), Rotation = 45}, 1)
+	part({AnchorPoint = ctr, Position = UDim2.fromOffset(7, 9), Size = UDim2.fromOffset(8, 2), Rotation = 45}, 1)
+	return {Frame = f, SetColor = set}
+end
+
+ICONS.mine = function(parent)
+	local f, part, set = iconBase(parent)
+	part({AnchorPoint = ctr, Position = UDim2.fromOffset(8, 9), Size = UDim2.fromOffset(2, 14), Rotation = 45}, 1)
+	part({AnchorPoint = ctr, Position = UDim2.fromOffset(11, 6), Size = UDim2.fromOffset(10, 2), Rotation = 45}, 1)
+	return {Frame = f, SetColor = set}
+end
+
+ICONS.setting = function(parent)
+	local f, part, set = iconBase(parent)
+	local ys = {1, 6, 11}
+	local xs = {9, 3, 10}
+	for i = 1, 3 do
+		part({Position = UDim2.fromOffset(1, ys[i] + 1), Size = UDim2.fromOffset(14, 2)}, 1)
+		part({Position = UDim2.fromOffset(xs[i], ys[i]), Size = UDim2.fromOffset(4, 4)}, 2)
+	end
+	return {Frame = f, SetColor = set}
+end
+
+-- ===== NAVIGASI =====
+local nav, navOrder, railCallbacks, counts = {}, {}, {}, {}
+
+local navFrame = new("Frame", {
+	Parent = sidebar, BackgroundTransparency = 1,
+	Position = UDim2.fromOffset(0, 56), Size = UDim2.new(1, 0, 1, -100),
+})
+new("UIListLayout", {Parent = navFrame, Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder})
+new("UIPadding", {Parent = navFrame, PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 4)})
+
+local function navItem(parent, text, builder, order)
+	local btn = new("TextButton", {
+		Parent = parent, LayoutOrder = order, Size = UDim2.new(1, 0, 0, 34),
+		BackgroundColor3 = C.card, BackgroundTransparency = 1, Text = "",
+	})
+	corner(btn, 8)
+	local ic = builder(btn)
+	ic.Frame.Position = UDim2.fromOffset(10, 9)
+	local lbl = label(btn, text, 13, C.muted, false, {Position = UDim2.fromOffset(36, 0), Size = UDim2.new(1, -66, 1, 0)})
+	local badge = new("Frame", {
+		Parent = btn, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0),
+		Size = UDim2.fromOffset(22, 18), BackgroundColor3 = C.line, Visible = false,
+	})
+	corner(badge, 9)
+	local badgeText = label(badge, "0", 11, C.accent, true, {TextXAlignment = Enum.TextXAlignment.Center})
+
+	local active, hovering, rail, count = false, false, false, 0
+	local function paint()
+		btn.BackgroundColor3 = active and C.card or C.hover
+		btn.BackgroundTransparency = (active or hovering) and 0 or 1
+		lbl.TextColor3 = active and C.ink or C.muted
+		lbl.Visible = not rail
+		ic.SetColor(active and C.accent or C.muted)
+		badge.Visible = (not rail) and count > 0
+		badgeText.Text = tostring(count)
+	end
+	track(btn.MouseEnter:Connect(function() hovering = true paint() end))
+	track(btn.MouseLeave:Connect(function() hovering = false paint() end))
+	paint()
+
+	return {
+		Button = btn,
+		SetActive = function(v) active = v paint() end,
+		SetBadge = function(n) count = n paint() end,
+		SetRail = function(v) rail = v paint() end,
+	}
+end
+
+local function groupLabel(parent, text, order)
+	local f = new("Frame", {Parent = parent, LayoutOrder = order, BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28)})
+	local l = label(f, string.upper(text), 10, C.muted, true, {Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -10, 0, 14)})
+	local line = new("Frame", {
+		Parent = f, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(20, 1), BackgroundColor3 = C.line, Visible = false,
+	})
+	railCallbacks[#railCallbacks + 1] = function(r) l.Visible = not r line.Visible = r end
+end
+
+local function addNav(name, iconKey, order)
+	nav[name] = navItem(navFrame, name, ICONS[iconKey], order)
+	navOrder[#navOrder + 1] = name
+	railCallbacks[#railCallbacks + 1] = nav[name].SetRail
+end
+
+addNav("Profil", "profil", 1)
+groupLabel(navFrame, "Features", 2)
+addNav("General", "general", 3)
+addNav("Combat", "combat", 4)
+addNav("Setting", "setting", 5)
+
+-- Tombol lipat sidebar
+local collapseBtn = new("TextButton", {
+	Parent = sidebar, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 8, 1, -8),
+	Size = UDim2.new(1, -16, 0, 32), BackgroundColor3 = C.hover, BackgroundTransparency = 1,
+	Text = "<<", Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = C.muted,
+	TextXAlignment = Enum.TextXAlignment.Left,
+})
+corner(collapseBtn, 8)
+local collapsePad = new("UIPadding", {Parent = collapseBtn, PaddingLeft = UDim.new(0, 12)})
+track(collapseBtn.MouseEnter:Connect(function() collapseBtn.BackgroundTransparency = 0 end))
+track(collapseBtn.MouseLeave:Connect(function() collapseBtn.BackgroundTransparency = 1 end))
+
+-- ===== HALAMAN & KOMPONEN BARIS =====
+local pages, rowCount = {}, {}
+
+local function newPage(name)
+	local sf = new("ScrollingFrame", {
+		Name = name, Parent = pageHolder, BackgroundTransparency = 1, Visible = false,
+		Size = UDim2.fromScale(1, 1), CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
+		ScrollBarThickness = 3, ScrollBarImageColor3 = C.line,
+	})
+	new("UIListLayout", {Parent = sf, Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder})
+	new("UIPadding", {
+		Parent = sf, PaddingTop = UDim.new(0, 14), PaddingBottom = UDim.new(0, 14),
+		PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14),
+	})
+	pages[name] = sf
+	rowCount[sf] = 0
+	return sf
+end
+
+local function rowBase(page, class)
+	rowCount[page] = rowCount[page] + 1
+	local f = new(class or "Frame", {
+		Parent = page, LayoutOrder = rowCount[page],
+		BackgroundColor3 = C.card, Size = UDim2.new(1, 0, 0, 40),
+	})
+	corner(f, 8)
+	return f
+end
+
+local function infoRow(page, text, value)
+	local row = rowBase(page)
+	label(row, text, 13, C.muted, false, {Position = UDim2.fromOffset(14, 0), Size = UDim2.new(0.45, -14, 1, 0)})
+	local val = label(row, tostring(value), 13, C.ink, true, {
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 0),
+		Size = UDim2.new(0.55, -14, 1, 0), TextXAlignment = Enum.TextXAlignment.Right,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	return function(v) val.Text = tostring(v) end
+end
+
+local function refreshBadge(group)
+	if nav[group] then nav[group].SetBadge(counts[group] or 0) end
+end
+
+local function toggleRow(page, name, group, default)
+	local row = rowBase(page)
+	label(row, name, 13, C.ink, false, {
+		Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -80, 1, 0),
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	local pill = new("Frame", {
+		Parent = row, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0),
+		Size = UDim2.fromOffset(38, 20), BackgroundColor3 = C.line,
+	})
+	corner(pill, 10)
+	local knob = new("Frame", {
+		Parent = pill, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 3, 0.5, 0),
+		Size = UDim2.fromOffset(14, 14), BackgroundColor3 = C.muted,
+	})
+	corner(knob, 7)
+	local btn = new("TextButton", {Parent = row, BackgroundTransparency = 1, Text = "", Size = UDim2.fromScale(1, 1)})
+	hover(btn, row, C.card, C.hover)
+
+	local state = false
+	local function set(on)
+		if state == on then return end
+		state = on
+		tween(pill, {BackgroundColor3 = on and C.accent or C.line}, 0.15)
+		tween(knob, {
+			Position = on and UDim2.new(0, 21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
+			BackgroundColor3 = on and C.ink or C.muted,
+		}, 0.15)
+		if group then
+			counts[group] = (counts[group] or 0) + (on and 1 or -1)
+			refreshBadge(group)
+		end
+		local fn = ACTIONS[name]
+		if fn then
+			task.spawn(function()
+				local ok, err = pcall(fn, on)
+				if not ok then warn("[Orvix] Action '" .. name .. "' error: " .. tostring(err)) end
+			end)
+		end
+	end
+	track(btn.MouseButton1Click:Connect(function() set(not state) end))
+	if default then set(true) end
+	return {Set = set, Get = function() return state end}
+end
+
+local function buttonRow(page, text, callback, danger)
+	local row = rowBase(page, "TextButton")
+	row.Text = text
+	row.Font = Enum.Font.GothamBold
+	row.TextSize = 13
+	row.TextColor3 = danger and C.danger or C.ink
+	stroke(row, danger and C.danger or C.line, 1)
+	hover(row, row, C.card, C.hover)
+	track(row.MouseButton1Click:Connect(function()
+		local ok, err = pcall(callback)
+		if not ok then warn("[Orvix] Button error: " .. tostring(err)) end
+	end))
+	return row
+end
+
+-- ===== KOMPONEN: KOTAK, SLIDER, PILIHAN =====
+
+-- Kotak pembungkus beberapa baris. Baris dimasukkan lewat toggleRow(box, ...), sliderRow(box, ...), dst.
+local function cardBox(page, title)
+	rowCount[page] = rowCount[page] + 1
+	local box = new("Frame", {
+		Parent = page, LayoutOrder = rowCount[page], BackgroundColor3 = C.panel,
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+	})
+	corner(box, 10)
+	stroke(box, C.line, 1)
+	new("UIPadding", {
+		Parent = box, PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
+		PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10),
+	})
+	new("UIListLayout", {Parent = box, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder})
+	label(box, string.upper(title), 10, C.muted, true, {LayoutOrder = 0, Size = UDim2.new(1, 0, 0, 16)})
+	rowCount[box] = 0
+	return box
+end
+
+-- Tombol panah: tahan untuk mengulang otomatis
+local function holdRepeat(btn, fn)
+	local token = 0
+	local function stop() token = token + 1 end
+	track(btn.MouseButton1Down:Connect(function()
+		token = token + 1
+		local mine = token
+		fn()
+		task.spawn(function()
+			task.wait(0.4)
+			while token == mine and gui.Parent do
+				fn()
+				task.wait(0.06)
+			end
+		end)
+	end))
+	track(btn.MouseButton1Up:Connect(stop))
+	track(btn.MouseLeave:Connect(stop))
+	track(UIS.InputEnded:Connect(function(input)
+		local t = input.UserInputType
+		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then stop() end
+	end))
+end
+
+local function arrowButton(parent, text, props)
+	props.Parent = parent
+	props.Size = UDim2.fromOffset(22, 22)
+	props.BackgroundColor3 = C.hover
+	props.Text = text
+	props.Font = Enum.Font.GothamBold
+	props.TextSize = 12
+	props.TextColor3 = C.ink
+	local b = new("TextButton", props)
+	corner(b, 6)
+	hover(b, b, C.hover, C.line)
+	return b
+end
+
+local function runAction(name, ...)
+	local fn = ACTIONS[name]
+	if not fn then return end
+	local args = table.pack(...)
+
+	-- Untuk aksi yang punya penanda on/off (toggle start/stop), jalankan
+	-- LANGSUNG tanpa task.spawn. task.spawn membuat klik ON lalu OFF bisa
+	-- dieksekusi tidak berurutan, sehingga engine tetap menyala walau
+	-- toggle sudah OFF.
+	task.spawn(function()
+		local ok, err = pcall(fn, table.unpack(args, 1, args.n))
+		if not ok then warn("[Orvix] Action '" .. name .. "' error: " .. tostring(err)) end
+	end)
+end
+
+-- Slider geser + tombol panah. Nilai dikirim ke ACTIONS[name](value)
+local function sliderRow(page, name, min, max, step, default, suffix)
+	local row = rowBase(page)
+	row.Size = UDim2.new(1, 0, 0, 58)
+	label(row, name, 13, C.muted, false, {Position = UDim2.fromOffset(12, 6), Size = UDim2.new(0.5, -12, 0, 20)})
+	local valLbl = label(row, "", 13, C.ink, true, {
+		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 6),
+		Size = UDim2.new(0.5, -12, 0, 20), TextXAlignment = Enum.TextXAlignment.Right,
+	})
+
+	local left = arrowButton(row, "<", {AnchorPoint = Vector2.new(0, 0), Position = UDim2.fromOffset(10, 30)})
+	local right = arrowButton(row, ">", {AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 30)})
+
+	local bar = new("Frame", {
+		Parent = row, BackgroundColor3 = C.line,
+		Position = UDim2.new(0, 42, 0, 39), Size = UDim2.new(1, -84, 0, 4),
+	})
+	corner(bar, 2)
+	local fill = new("Frame", {Parent = bar, BackgroundColor3 = C.accent, Size = UDim2.fromScale(0, 1)})
+	corner(fill, 2)
+	local knob = new("Frame", {
+		Parent = bar, AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = C.ink,
+		Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(12, 12),
+	})
+	corner(knob, 6)
+	local hit = new("TextButton", {
+		Parent = row, BackgroundTransparency = 1, Text = "",
+		Position = UDim2.new(0, 36, 0, 28), Size = UDim2.new(1, -72, 0, 26),
+	})
+
+	local value
+	local initializing = true
+	local function apply(v)
+		v = math.clamp(math.floor((v - min) / step + 0.5) * step + min, min, max)
+		if v == value then return end
+		value = v
+		local r = (max > min) and (v - min) / (max - min) or 0
+		fill.Size = UDim2.fromScale(r, 1)
+		knob.Position = UDim2.fromScale(r, 0.5)
+		valLbl.Text = string.format("%g", v) .. (suffix or "")
+		-- Saat UI dibangun, apply(default) hanya menampilkan nilai. Jangan
+		-- panggil ACTION: kalau dipanggil lewat task.spawn, nilainya bisa
+		-- mendarat BELAKANGAN dan menimpa pilihan pengguna.
+		if not initializing then
+			runAction(name, v)
+		end
+	end
+
+	local dragging
+	local function fromX(x)
+		local w = bar.AbsoluteSize.X
+		if w <= 0 then return end
+		apply(min + (max - min) * math.clamp((x - bar.AbsolutePosition.X) / w, 0, 1))
+	end
+	local function setScroll(on)
+		local sf = row:FindFirstAncestorOfClass("ScrollingFrame")
+		if sf then sf.ScrollingEnabled = on end
+	end
+	track(hit.InputBegan:Connect(function(input)
+		local t = input.UserInputType
+		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+			dragging = input
+			setScroll(false)
+			fromX(input.Position.X)
+		end
+	end))
+	track(UIS.InputChanged:Connect(function(input)
+		if not dragging then return end
+		local t = input.UserInputType
+		if t == Enum.UserInputType.MouseMovement or (t == Enum.UserInputType.Touch and input == dragging) then
+			fromX(input.Position.X)
+		end
+	end))
+	track(UIS.InputEnded:Connect(function(input)
+		if not dragging then return end
+		if input == dragging or (input.UserInputType == Enum.UserInputType.MouseButton1 and dragging.UserInputType == Enum.UserInputType.MouseButton1) then
+			dragging = nil
+			setScroll(true)
+		end
+	end))
+
+	holdRepeat(left, function() apply((value or default) - step) end)
+	holdRepeat(right, function() apply((value or default) + step) end)
+
+	apply(default)
+	initializing = false
+	return {Set = apply, Get = function() return value end}
+end
+
+-- Pilihan bergilir dengan panah kiri/kanan. Nilai dikirim ke ACTIONS[name](teks, index)
+local function selectRow(page, name, options, default)
+	local row = rowBase(page)
+	label(row, name, 13, C.muted, false, {Position = UDim2.fromOffset(12, 0), Size = UDim2.new(0.4, -12, 1, 0)})
+	local right = arrowButton(row, ">", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0)})
+	local valLbl = label(row, "", 13, C.ink, true, {
+		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -36, 0.5, 0),
+		Size = UDim2.fromOffset(70, 22), TextXAlignment = Enum.TextXAlignment.Center,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	local left = arrowButton(row, "<", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -110, 0.5, 0)})
+
+	local idx
+	local function set(i)
+		i = ((i - 1) % #options) + 1
+		if i == idx then return end
+		idx = i
+		valLbl.Text = tostring(options[i])
+		runAction(name, options[i], i)
+	end
+	holdRepeat(left, function() set((idx or default) - 1) end)
+	holdRepeat(right, function() set((idx or default) + 1) end)
+	set(default)
+	return {Set = set, Get = function() return options[idx], idx end}
+end
+
+-- Kartu profil: foto karakter + nama
+local function profileHeader(page)
+	rowCount[page] = rowCount[page] + 1
+	local card = new("Frame", {
+		Parent = page, LayoutOrder = rowCount[page], BackgroundColor3 = C.card,
+		Size = UDim2.new(1, 0, 0, 84),
+	})
+	corner(card, 10)
+
+	local av = new("Frame", {
+		Parent = card, BackgroundColor3 = C.hover,
+		Position = UDim2.fromOffset(12, 12), Size = UDim2.fromOffset(60, 60), ClipsDescendants = true,
+	})
+	corner(av, 10)
+	local initial = label(av, string.upper(string.sub(LocalPlayer.DisplayName, 1, 1)), 22, C.muted, true, {
+		TextXAlignment = Enum.TextXAlignment.Center,
+	})
+	local img = new("ImageLabel", {
+		Parent = av, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1),
+		ScaleType = Enum.ScaleType.Crop,
+		Image = "rbxthumb://type=AvatarBust&id=" .. LocalPlayer.UserId .. "&w=150&h=150",
+	})
+	local function checkLoaded()
+		local ok, loaded = pcall(function() return img.IsLoaded end)
+		if ok and loaded then initial.Visible = false end
+	end
+	track(img:GetPropertyChangedSignal("IsLoaded"):Connect(checkLoaded))
+	checkLoaded()
+	task.spawn(function()
+		task.wait(4)
+		if not gui.Parent then return end
+		checkLoaded()
+		if initial.Visible then
+			local ok, res = pcall(function()
+				return (Players:GetUserThumbAsync(LocalPlayer.UserId, Enum.ThumbnailType.AvatarBust, Enum.ThumbnailSize.Size150x150))
+			end)
+			if ok and res and gui.Parent then img.Image = res end
+			task.wait(2)
+			if gui.Parent then checkLoaded() end
+		end
+	end)
+
+	label(card, LocalPlayer.DisplayName, 16, C.ink, true, {
+		Position = UDim2.fromOffset(84, 20), Size = UDim2.new(1, -96, 0, 22),
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	label(card, "@" .. LocalPlayer.Name, 12, C.muted, false, {
+		Position = UDim2.fromOffset(84, 44), Size = UDim2.new(1, -96, 0, 18),
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	return card
+end
+
+-- ===== ISI HALAMAN =====
+-- Seluruh pembangunan isi halaman dibungkus do..end. Tujuannya agar
+-- variabel lokal sementara (setFps, bPerf, setGame, dst) dilepas setelah
+-- halaman selesai dibangun, sehingga jumlah lokal aktif di chunk utama
+-- tidak melewati batas 200 milik Luau. Callback tetap berfungsi karena
+-- menangkap nilai yang diperlukan sebagai upvalue.
+do
+local pProfil  = newPage("Profil")
+local pGeneral = newPage("General")
+local pCombat  = newPage("Combat")
+local pSetting = newPage("Setting")
+
+local execName = "Unknown"
+pcall(function()
+	if identifyexecutor then
+		local n, v = identifyexecutor()
+		execName = tostring(n) .. (v and (" " .. tostring(v)) or "")
+	end
+end)
+
+local Stats = game:GetService("Stats")
+local function getPing()
+	local ok, v = pcall(function() return Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
+	if ok and v then return math.floor(v + 0.5) end
+	return nil
+end
+
+-- Profil: profil, performa, akun, server, script (isi General lama)
+profileHeader(pProfil)
+
+local bPerf = cardBox(pProfil, "Performa")
+local setFps  = infoRow(bPerf, "FPS", "-")
+local setPing = infoRow(bPerf, "Ping", "-")
+local setMem  = infoRow(bPerf, "Memori", "-")
+local setIn   = infoRow(bPerf, "Data masuk", "-")
+local setOut  = infoRow(bPerf, "Data keluar", "-")
+
+local bAkun = cardBox(pProfil, "Akun")
+infoRow(bAkun, "User ID", LocalPlayer.UserId)
+infoRow(bAkun, "Umur akun", LocalPlayer.AccountAge .. " hari")
+infoRow(bAkun, "Membership", LocalPlayer.MembershipType.Name)
+infoRow(bAkun, "Executor", execName)
+
+local bServer = cardBox(pProfil, "Server")
+local setGame = infoRow(bServer, "Game", "Memuat...")
+infoRow(bServer, "Place ID", game.PlaceId)
+infoRow(bServer, "Job ID", (game.JobId ~= "" and game.JobId) or "-")
+local setPlayers = infoRow(bServer, "Pemain", "-")
+
+task.spawn(function()
+	local ok, info = pcall(function()
+		return game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
+	end)
+	if gui.Parent then
+		setGame((ok and info and info.Name) or "-")
+	end
+end)
+
+local bScript = cardBox(pProfil, "Script")
+infoRow(bScript, "Script", "Auto The Forge")
+infoRow(bScript, "Versi", "v1.0")
+local setUptime = infoRow(bScript, "Uptime", "00:00:00")
+
+-- General: setting gerak melayang + deteksi
+local bMove = cardBox(pGeneral, "Pergerakan")
+sliderRow(bMove, "Height", 0, 40, 1, cfg.glideHeight, " studs")
+sliderRow(bMove, "Speed", 5, 120, 5, cfg.glideSpeed, " studs/s")
+sliderRow(bMove, "Scan Area", 50, 500, 10, cfg.scanRadius, " studs")
+
+local bDodge = cardBox(pGeneral, "Dodge")
+toggleRow(bDodge, "Dodge saat HP habis", "General", cfg.dodge)
+sliderRow(bDodge, "Dodge di HP", 5, 90, 5, cfg.dodgeHp, " %")
+sliderRow(bDodge, "Dodge jarak", 10, 150, 10, cfg.dodgeDist, " studs")
+
+local bFall = cardBox(pGeneral, "Anti Fall")
+toggleRow(bFall, "Anti Fall", "General", cfg.antiFall)
+sliderRow(bFall, "Batas jatuh", 50, 500, 25, cfg.fallLimit, " Y")
+sliderRow(bFall, "Angkat ke", 0, 300, 10, cfg.fallLift, " Y")
+
+-- Combat: on/off Asura + tier + statusnya
+local bAsura = cardBox(pCombat, "Asura")
+asuraToggleRef = toggleRow(bAsura, "Asura's", "Combat")
+selectRow(bAsura, "Difficulty", TIERS, cfg.tier)
+
+-- Raid: UI saja. Logika belum dipasang (tombol tidak memanggil mesin).
+local bRaid = cardBox(pCombat, "Raid")
+toggleRow(bRaid, "Raid", "Combat", cfg.raid)
+selectRow(bRaid, "Raid Tier", RAID_TIERS, cfg.raidTier)
+toggleRow(bRaid, "Auto Retry", "Combat", cfg.raidRetry)
+
+-- Status dipakai bersama oleh Asura dan Raid agar tidak makan ruang.
+local bStat = cardBox(pCombat, "Status")
+setStateText = infoRow(bStat, "State", "-")
+setKillText = infoRow(bStat, "Boss defeated", "0")
+setStatusText = infoRow(bStat, "Status", "-")
+setLogText = infoRow(bStat, "Log", "-")
+
+local bRun = cardBox(pCombat, "Kontrol")
+buttonRow(bRun, "STOP DARURAT", function() arenaStop() end, true)
+
+infoRow(pSetting, "Tombol tampil/sembunyi", "RightShift")
+
+-- Rejoin & state: status + tombol uji.
+local bRejoin = cardBox(pSetting, "Rejoin")
+local setRejoinUrl = infoRow(bRejoin, "URL script", "(belum diisi)")
+local setRejoinMode = infoRow(bRejoin, "Mode tersimpan", "-")
+infoRow(bRejoin, "State file", "forge_state.json")
+
+buttonRow(bRejoin, "CEK STATE", function()
+	local st = persist.read()
+	if not st then
+		setRejoinMode("(kosong)")
+		logForge("State: belum ada file")
+		return
+	end
+	setRejoinMode(tostring(st.mode or "-"))
+	logForge(string.format("State: mode=%s tier=%s place=%s",
+		tostring(st.mode), tostring(st.tier), tostring(st.place)))
+end)
+
+buttonRow(bRejoin, "HAPUS STATE", function()
+	persist.clear()
+	setRejoinMode("(kosong)")
+	logForge("State dihapus")
+end)
+
+buttonRow(bRejoin, "UJI QUEUE", function()
+	if persist.url == "" then
+		logForge("Rejoin: URL belum diisi di baris SCRIPT_URL")
+	else
+		persist.queueRejoin()
+	end
+end)
+
+-- Tampilkan status URL saat ini (diisi lewat kode, bukan UI).
+if persist.url ~= "" then
+	setRejoinUrl(persist.url)
+else
+	setRejoinUrl("(isi SCRIPT_URL di kode)")
+end
+
+-- ===== LOGIKA UTAMA =====
+setPage = function(name)
+	for n, p in pairs(pages) do p.Visible = (n == name) end
+	for n, item in pairs(nav) do item.SetActive(n == name) end
+	titleLabel.Text = name
+end
+for _, name in ipairs(navOrder) do
+	track(nav[name].Button.MouseButton1Click:Connect(function() setPage(name) end))
+end
+
+local collapsed = false
+local function setCollapsed(v)
+	collapsed = v
+	local w = v and RAIL_W or SIDE_W
+	tween(sidebar, {Size = UDim2.new(0, w, 1, 0)}, 0.18)
+	tween(content, {Position = UDim2.new(0, w, 0, 0), Size = UDim2.new(1, -w, 1, 0)}, 0.18)
+	wordmark.Visible = not v
+	subtitle.Visible = not v
+	for _, fn in ipairs(railCallbacks) do fn(v) end
+	collapseBtn.Text = v and ">>" or "<<"
+	collapseBtn.TextXAlignment = v and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
+	collapsePad.PaddingLeft = UDim.new(0, v and 0 or 12)
+end
+track(collapseBtn.MouseButton1Click:Connect(function() setCollapsed(not collapsed) end))
+
+-- Uptime, FPS, ping, memori, jaringan, jumlah pemain
+do
+	local t0, frames, acc = os.clock(), 0, 0
+	track(RunService.Heartbeat:Connect(function(dt)
+		frames = frames + 1
+		acc = acc + dt
+		if acc >= 0.5 then
+			setFps(math.floor(frames / acc + 0.5) .. " FPS")
+			local ping = getPing()
+			setPing(ping and (ping .. " ms") or "-")
+
+			local okM, mem = pcall(function() return Stats:GetTotalMemoryUsageMb() end)
+			setMem(okM and string.format("%d MB", mem) or "-")
+			local okI, kin = pcall(function() return Stats.DataReceiveKbps end)
+			setIn(okI and kin and string.format("%.1f KB/s", kin) or "-")
+			local okO, kout = pcall(function() return Stats.DataSendKbps end)
+			setOut(okO and kout and string.format("%.1f KB/s", kout) or "-")
+
+			local s = math.floor(os.clock() - t0)
+			setUptime(string.format("%02d:%02d:%02d", math.floor(s / 3600), math.floor(s / 60) % 60, s % 60))
+			setPlayers(#Players:GetPlayers() .. " / " .. Players.MaxPlayers)
+			frames, acc = 0, 0
+		end
+	end))
+end
+
+-- RightShift
+track(UIS.InputBegan:Connect(function(input, gpe)
+	if gpe then return end
+	if input.KeyCode == Enum.KeyCode.RightShift then
+		setOpen(not win.Visible)
+	end
+end))
+
+-- STOP DARURAT lewat keyboard: END.
+--
+-- Ini penting karena saat engine menyerang, klik mouse bisa terpakai
+-- sehingga tombol STOP di layar sulit dijangkau. Tombol END selalu bisa
+-- dipakai, tanpa menyentuh mouse sama sekali.
+track(UIS.InputBegan:Connect(function(input, gpe)
+	if gpe then return end
+	if input.KeyCode == Enum.KeyCode.End then
+		if arenaStop then pcall(arenaStop) end
+		setStatus("STOP darurat (END)")
+		logForge("STOP darurat via tombol END")
+	end
+end))
+
+-- Unload
+local alive = true
+local function unload()
+	if not alive then return end
+	alive = false
+	if arenaStop then pcall(arenaStop) end
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	table.clear(conns)
+	pcall(function() gui:Destroy() end)
+	if genv.__OrvixUnload == unload then genv.__OrvixUnload = nil end
+end
+genv.__OrvixUnload = unload
+
+buttonRow(pSetting, "Unload UI", unload, true)
+end -- tutup do: isi halaman + monitor
+
+-- ============================================================
+-- MESIN ARENA — diadaptasi dari engine Kill Asura `orvix.lua`
+-- Mulai aktif saat karakter SUDAH di dalam arena Asura.
+-- ============================================================
+
+local RUNNING = false
+local engineToken = 0
+local attacking = false
+local lastSwingAt = 0
+
+local BOSS_PATTERN = "asura"
+local BOSS_MIN_HEALTH = 5000
+local BOSS_MAX_HEALTH = 1e9
+
+local SPAWN_TIMEOUT = 20
+local RETURN_TIMEOUT = 20
+
+-- Acuan posisi portal di pulau utama. Dipakai HANYA sebagai pembanding
+-- jarak untuk membedakan "di arena" dan "sudah kembali ke pulau".
+-- Arena berada di pulau terpisah, jadi jarak ke titik ini melonjak >600
+-- saat karakter di arena (heuristik yang sama dipakai engine lama).
+local PORTAL_POS = Vector3.new(90.762, 128.2, 226.069)
+local RETURN_MAX_DISTANCE = 600
+
+local phaseName = "TUNGGU_SPAWN"
+local kills = 0
+local spawnWaitStart = 0
+local respawnStart = 0
+local phase1Max = nil
+local arenaPos = nil
+local trackedBoss = nil
+local lastTeleportPos = nil
+
+logForge = function(msg)
+	local line = os.date("%H:%M:%S", os.time()) .. "  " .. msg
+	print("[FORGE] " .. line)
+	if setLogText then setLogText(line) end
+end
+
+local function setPhase(p)
+	phaseName = p
+	if setStateText then setStateText(p) end
+end
+
+setStatus = function(s)
+	if setStatusText then setStatusText(s) end
+end
+
+local function getRoot()
+	local char = LocalPlayer and LocalPlayer.Character
+	if not char then return nil end
+	return char:FindFirstChild("HumanoidRootPart")
+end
+
+local function getHumanoid()
+	local char = LocalPlayer and LocalPlayer.Character
+	if not char then return nil end
+	return char:FindFirstChildOfClass("Humanoid")
+end
+
+local function fmtHealth(v)
+	if v == math.huge then return "inf" end
+	if v ~= v then return "nan" end
+	return tostring(math.floor(v))
+end
+
+local function findBoss(rootPos, radius)
+	local best, bestDist = nil, radius
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("Model") and obj ~= LocalPlayer.Character then
+			local hum = obj:FindFirstChildOfClass("Humanoid")
+			if hum and hum.Health > 0
+				and string.find(string.lower(obj.Name), BOSS_PATTERN, 1, true) then
+				local maxHealth = hum.MaxHealth
+				if maxHealth >= BOSS_MIN_HEALTH and maxHealth < BOSS_MAX_HEALTH then
+					local part = obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChild("Head")
+					if part then
+						local d = (rootPos - part.Position).Magnitude
+						if d < bestDist then
+							best, bestDist = obj, d
+						end
+					end
+				end
+			end
+		end
+	end
+	return best, bestDist
+end
+
+local function bossPart(boss)
+	if not boss then return nil end
+	return boss:FindFirstChild("HumanoidRootPart") or boss:FindFirstChild("Head")
+end
+
+local function bossHum(boss)
+	if not boss then return nil end
+	return boss:FindFirstChildOfClass("Humanoid")
+end
+
+-- Validasi referensi boss yang sudah dipegang, tanpa memindai workspace.
+-- Full scan hanya dilakukan bila referensi ini tidak valid, sehingga saat
+-- menyerang (4 tick/detik) tidak ada GetDescendants berulang.
+local function isValidBoss(boss, rootPos)
+	if not boss or not boss.Parent then return false end
+	local hum = bossHum(boss)
+	if not hum or hum.Health <= 0 then return false end
+	local part = bossPart(boss)
+	if not part then return false end
+	return (rootPos - part.Position).Magnitude <= cfg.scanRadius
+end
+
+local function resolveBoss(rootPos)
+	if isValidBoss(trackedBoss, rootPos) then
+		return trackedBoss
+	end
+	return findBoss(rootPos, cfg.scanRadius)
+end
+
+-- ---------- GLIDE (MELAYANG MENGHAMPIRI BOS) ----------
+-- Karakter TIDAK di-teleport. Sebuah AlignPosition menarik karakter menuju
+-- titik di atas bos. Pengaturan:
+--   Height  -> tinggi hover di atas bos
+--   Speed   -> MaxVelocity AlignPosition (studs/detik)
+--
+-- AlignPosition (dengan RigidityEnabled=false) melambat sendiri saat
+-- mendekati target, jadi karakter berhenti tepat di titik hover tanpa
+-- berayun. BodyVelocity dengan kecepatan konstan sudah dicoba dan gagal:
+-- karakter meleset melewati bos lalu berbalik bolak-balik.
+local glideAlign = nil
+local glideOri = nil
+local glideAttach = nil
+local glideActive = false
+
+local function stopGlide()
+	glideActive = false
+	if glideAlign then pcall(function() glideAlign:Destroy() end) end
+	glideAlign = nil
+	if glideOri then pcall(function() glideOri:Destroy() end) end
+	glideOri = nil
+	if glideAttach then pcall(function() glideAttach:Destroy() end) end
+	glideAttach = nil
+end
+
+-- Orientasi menghadap ke bawah yang STABIL dan TANPA ROLL.
+--
+-- Kenapa tidak memakai CFrame.Angles(-90, yaw, 0):
+-- CFrame.Angles menerapkan rotasi sumbu X lebih dulu, lalu Y. Kombinasi
+-- itu menyisipkan komponen ROLL, sehingga karakter terlihat miring
+-- (kanan ke atas, kiri ke bawah). Sudah terbukti di game.
+--
+-- Solusi: susun basis rotasi secara eksplisit dengan fromMatrix.
+--   LookVector (arah pandang) = (0,-1,0)  -> lurus ke bawah
+--   Right  = horizontal, diputar oleh yaw  -> sumbu kanan tetap mendatar
+--   Up     = horizontal, tegak lurus Right -> tidak ada roll
+--   Back   = (0,1,0)
+-- Dengan Up selalu mendatar (Y=0), kemiringan mustahil muncul.
+local glideYaw = 0
+
+local function faceDownCFrame(rootPos, bossPos)
+	local flat = Vector3.new(bossPos.X - rootPos.X, 0, bossPos.Z - rootPos.Z)
+	if flat.Magnitude > 2 then
+		local atan2 = math.atan2 or math.atan
+		glideYaw = atan2(-flat.X, -flat.Z)
+	end
+
+	local c, s = math.cos(glideYaw), math.sin(glideYaw)
+	local right = Vector3.new(c, 0, -s)
+	local up = Vector3.new(-s, 0, -c)
+	local back = Vector3.new(0, 1, 0)
+
+	local ok, cf = pcall(function()
+		return CFrame.fromMatrix(rootPos, right, up, back)
+	end)
+	if ok and cf then return cf end
+
+	-- Fallback: rotasi Euler. Bisa sedikit miring, tapi hanya dipakai
+	-- bila fromMatrix tidak tersedia.
+	local ok2, cf2 = pcall(function()
+		return CFrame.Angles(0, glideYaw, 0) * CFrame.Angles(math.rad(-90), 0, 0)
+	end)
+	if ok2 and cf2 then return cf2 end
+	return nil
+end
+
+-- Dipanggil tiap tick. Mengembalikan true bila sudah dekat bos.
+local function glideToBoss(root, hum, bossPos)
+	if not cfg.glide then return false end
+	if not root or not hum then return false end
+
+	local height = math.clamp(cfg.glideHeight, 0, 40)
+	local speed = math.clamp(cfg.glideSpeed, 1, 400)
+
+	local goal = bossPos + Vector3.new(0, height, 0)
+	local delta = goal - root.Position
+	local horizontal = Vector3.new(delta.X, 0, delta.Z).Magnitude
+
+	if not glideAlign or glideAlign.Parent ~= root then
+		stopGlide()
+
+		hum.PlatformStand = true
+		hum.AutoRotate = false
+
+		glideAttach = Instance.new("Attachment")
+		glideAttach.Name = "ForgeGlideAttach"
+		glideAttach.Parent = root
+
+		glideAlign = Instance.new("AlignPosition")
+		glideAlign.Name = "ForgeGlide"
+		glideAlign.Mode = Enum.PositionAlignmentMode.OneAttachment
+		glideAlign.Attachment0 = glideAttach
+		glideAlign.MaxForce = 1e6
+		glideAlign.MaxVelocity = speed
+		glideAlign.Responsiveness = 40
+		glideAlign.RigidityEnabled = false
+		glideAlign.ApplyAtCenterOfMass = true
+		glideAlign.Position = goal
+		glideAlign.Parent = root
+
+		if cfg.faceDown then
+			glideOri = Instance.new("AlignOrientation")
+			glideOri.Name = "ForgeGlideFacing"
+			glideOri.Mode = Enum.OrientationAlignmentMode.OneAttachment
+			glideOri.Attachment0 = glideAttach
+			glideOri.MaxTorque = 1e6
+			glideOri.Responsiveness = 50
+			glideOri.RigidityEnabled = false
+			local cf = faceDownCFrame(root.Position, bossPos)
+			if cf then glideOri.CFrame = cf end
+			glideOri.Parent = root
+		end
+
+		glideActive = true
+	end
+
+	-- Perbarui target tiap tick: bos bisa bergerak.
+	--
+	-- Orientasi TIDAK diperbarui tiap tick. Memperbarui CFrame memakai
+	-- root.Position yang sedang bergerak membuat sudut yaw berubah terus
+	-- dan karakter tampak berkedip/berputar. Yaw sudah dikunci saat glide
+	-- dimulai, jadi cukup dipasang sekali.
+	glideAlign.MaxVelocity = speed
+	glideAlign.Position = goal
+
+	-- "Sudah dekat" diukur HORIZONTAL saja.
+	--
+	-- BUG yang pernah terjadi: syaratnya juga memeriksa abs(delta.Y) <= 4,
+	-- padahal delta.Y dihitung terhadap titik hover setinggi Height. Saat
+	-- karakter melayang sedikit di atas/bawah target (selalu terjadi karena
+	-- physics), syarat itu gagal terus -> karakter melayang tetapi TIDAK
+	-- PERNAH dianggap engaged, sehingga senjata tidak diayun.
+	local engaged = horizontal <= cfg.engageRange
+	return engaged
+end
+
+-- ---------- SENJATA & AYUNAN ----------
+-- Fakta dari pengujian dan perbandingan dengan orvix.lua:
+--   * Tool bernama "Weapon" HANYA berisi Script, tanpa RemoteEvent.
+--   * cara orvix.lua menyerang: tool:Activate() + FireServer remote
+--     (bila ada) + VirtualInputManager klik. Tidak memakai mouse OS.
+--
+-- Karena VIM mengirim input SINTETIS ke dalam game dan tidak menggeser
+-- kursor OS, ayunan TIDAK perlu diblokir saat jendela tidak fokus.
+-- Dulu ada pengaman fokus di sini; itu sebabnya serangan berhenti saat
+-- kursor dipindah ke display lain. Pengaman itu dihapus.
+--
+-- Semua helper dikumpulkan dalam satu tabel `weapon` supaya jumlah
+-- variabel lokal di chunk utama tidak melewati batas 200 milik Luau.
+local weapon = {}
+
+function weapon.held()
+	local char = LocalPlayer and LocalPlayer.Character
+	if not char then return nil end
+	return char:FindFirstChildOfClass("Tool")
+end
+
+-- Utamakan nama senjata; hindari tool tambang.
+-- BUG yang pernah terjadi: kata kunci "axe" juga cocok dengan "Pickaxe",
+-- sehingga Pickaxe ikut terpilih sebagai senjata. Sekarang "axe" hanya
+-- diterima bila namanya memang axe dan BUKAN pickaxe.
+function weapon.findInBackpack()
+	local bp = LocalPlayer and LocalPlayer:FindFirstChild("Backpack")
+	if not bp then return nil end
+	local fallback = nil
+	for _, obj in ipairs(bp:GetChildren()) do
+		if obj:IsA("Tool") then
+			local n = string.lower(obj.Name)
+			local isPick = n:find("pick", 1, true) or n:find("drill", 1, true)
+				or n:find("mining", 1, true)
+			if not isPick then
+				if n:find("weapon", 1, true) or n:find("sword", 1, true)
+					or n:find("blade", 1, true) or n:find("scythe", 1, true)
+					or n:find("great", 1, true) or n:find("katana", 1, true) then
+					return obj
+				end
+				if not fallback then fallback = obj end
+			end
+		end
+	end
+	return fallback
+end
+
+-- Equip senjata. PENTING: jangan pernah menukar tool yang sudah terpegang.
+--
+-- BUG yang pernah terjadi: setiap tick engine memanggil equip; karena
+-- Tool yang terpegang dianggap bukan senjata (mis. Pickaxe terpilih lebih
+-- dulu), engine terus menukar tool -> karakter "kedip-kedip" dan berganti
+-- senjata terus-menerus.
+--
+-- Sekarang tool yang sudah terpegang DIPERTAHANKAN, kecuali memang bukan
+-- kandidat senjata dan ada senjata lain di Backpack.
+function weapon.equip()
+	local held = weapon.held()
+	if held then
+		local n = string.lower(held.Name)
+		local isPick = n:find("pick", 1, true) or n:find("drill", 1, true)
+			or n:find("mining", 1, true)
+		if not isPick then
+			-- Sudah memegang senjata yang sah: jangan tukar.
+			return held
+		end
+	end
+
+	local char = LocalPlayer and LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then return held end
+
+	local tool = weapon.findInBackpack()
+	if not tool then return held end
+	if held and tool == held then return held end
+
+	pcall(function() hum:EquipTool(tool) end)
+	task.wait(0.25)
+
+	-- Bila tool yang dipegang masih bukan senjata (mis. Pickaxe), turunkan
+	-- dulu sebelum equip. Tanpa ini, weapon.held() terus mengembalikan
+	-- Pickaxe dan equip dipanggil berulang-ulang pada tick berikutnya.
+	local now = weapon.held()
+	if now and now ~= tool then
+		local nn = string.lower(now.Name)
+		if nn:find("pick", 1, true) or nn:find("drill", 1, true)
+			or nn:find("mining", 1, true) then
+			pcall(function() hum:UnequipTools() end)
+			task.wait(0.15)
+			pcall(function() hum:EquipTool(tool) end)
+			task.wait(0.2)
+		end
+	end
+
+	return weapon.held() or tool
+end
+
+-- Titik klik ayunan. Disamakan dengan orvix.lua: bawah-tengah 0.78 lebih
+-- dulu, karena panel biasanya berdiri di tengah/bawah 0.6.
+function weapon.point()
+	local cam = workspace.CurrentCamera
+	local v = (cam and cam.ViewportSize) or Vector2.new(1280, 720)
+	local points = {
+		{v.X * 0.5, v.Y * 0.78},
+		{v.X * 0.78, v.Y * 0.70},
+		{v.X * 0.22, v.Y * 0.70},
+		{v.X * 0.5, v.Y * 0.50},
+	}
+
+	local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+	local function blocked(x, y)
+		if not playerGui then return false end
+		for _, obj in ipairs(playerGui:GetDescendants()) do
+			if obj:IsA("GuiObject") and obj.Visible and obj.AbsoluteSize.X > 4 then
+				local p, s = obj.AbsolutePosition, obj.AbsoluteSize
+				if x >= p.X and x <= p.X + s.X and y >= p.Y and y <= p.Y + s.Y then
+					return true
+				end
+			end
+		end
+		return false
+	end
+
+	for _, pt in ipairs(points) do
+		if not blocked(pt[1], pt[2]) then return pt[1], pt[2] end
+	end
+	return points[1][1], points[1][2]
+end
+
+
+-- Ayunan: disamakan dengan orvix.lua yang sudah terbukti aman dan
+-- mengayun di game ini.
+--
+-- Orvix memakai tiga hal sekaligus, bukan salah satu:
+--   1. tool:Activate()            -> memicu event Activated tool
+--   2. remote:FireServer()        -> remote serangan di dalam Tool (bila ada)
+--   3. VIM SendMouseButtonEvent   -> klik sintetis di titik bebas panel
+--
+-- VIM TIDAK memindahkan kursor OS. Itu sebabnya orvix terasa aman.
+function weapon.swing()
+	local tool = weapon.held()
+
+	if tool then
+		pcall(function() tool:Activate() end)
+		for _, remote in ipairs(tool:GetDescendants()) do
+			if remote:IsA("RemoteEvent") then
+				pcall(function() remote:FireServer() end)
+			end
+		end
+	end
+
+	local vim = game:GetService("VirtualInputManager")
+	if not vim then return true end
+
+	local x, y = weapon.point()
+	pcall(function()
+		vim:SendMouseMoveEvent(x, y, game)
+		vim:SendMouseButtonEvent(x, y, 0, true, game, 1)
+		vim:SendMouseButtonEvent(x, y, 0, false, game, 1)
+	end)
+	return true
+end
+
+-- Melepas state melayang dan memulihkan humanoid. Hanya menyentuh
+-- ChangeState bila PlatformStand memang aktif, supaya karakter yang
+-- sedang berdiri normal tidak tersentak maju.
+local function clearHover()
+	local hum = getHumanoid()
+	local root = getRoot()
+	stopGlide()
+	if hum then
+		if hum.PlatformStand then
+			hum.PlatformStand = false
+			hum.AutoRotate = true
+			pcall(function() hum:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+		end
+	end
+	if root then
+		pcall(function()
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+		end)
+	end
+end
+
+-- Teleport yang memindahkan SELURUH model sekaligus.
+--
+-- Versi lama hanya meng-anchor HumanoidRootPart lalu mengubah CFrame-nya.
+-- Untuk lompatan ratusan stud (portal -> Tugu -> arena), bagian tubuh lain
+-- tertinggal di tempat lama dan karakter bisa tampak hilang/terbelah,
+-- karena sambungan (Motor6D/Weld) dipaksa merentang. PivotTo memindahkan
+-- seluruh model sebagai satu unit.
+local function teleportTo(pos)
+	local char = LocalPlayer and LocalPlayer.Character
+	if not char then return false end
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not root then return false end
+
+	local ok = pcall(function() char:PivotTo(CFrame.new(pos)) end)
+
+	if not ok then
+		-- Fallback: anchor root seperti versi lama.
+		pcall(function() root.Anchored = true end)
+		ok = pcall(function() root.CFrame = CFrame.new(pos) end)
+		task.wait(0.05)
+		pcall(function() root.Anchored = false end)
+	end
+
+	if not ok then
+		logForge("Teleport: gagal memindahkan karakter")
+		return false
+	end
+
+	pcall(function()
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+	end)
+
+	-- Verifikasi: karakter harus masih utuh dan benar-benar berpindah.
+	-- Bila server menariknya kembali (ditolak karena combat/anti-cheat),
+	-- selisih posisi akan besar dan kita laporkan gagal, bukan diam-diam.
+	task.wait(0.05)
+	local check = char:FindFirstChild("HumanoidRootPart")
+	if not check then
+		logForge("Teleport: karakter hilang setelah pindah (root nil)")
+		return false
+	end
+	local delta = (check.Position - pos).Magnitude
+	if delta > 50 then
+		logForge(string.format("Teleport: ditolak/tertarik balik, selisih %.0f studs", delta))
+		return false
+	end
+	return true
+end
+
+local function distanceToPortal(root)
+	if not root then return math.huge end
+	return (root.Position - PORTAL_POS).Magnitude
+end
+
+-- "Sudah kembali ke pulau" = karakter bergerak sangat jauh dari titik tempat
+-- bos pertama terlihat. Arena berada di pulau terpisah, jadi perpindahannya
+-- besar (ratusan stud). Ini tidak bergantung pada koordinat portal.
+local function movedAwayFromArena(root)
+	if not arenaPos or not root then return false end
+	return (root.Position - arenaPos).Magnitude > 400
+end
+
+-- ============================================================
+-- RUTE PORTAL + MASUK ARENA
+-- Path remote mengikuti yang sudah terverifikasi di orvix.lua:
+--   WaypointService.RF.RequestTeleport("Asura's Temple")
+--   PartyService.RF.CreateParty("Asura's Incarnate") -> true/false
+--   PartyService.RF.SetTier(n)
+--   PartyService.RF.Activate()
+--   BossSpawnService.RE.ArenaReady(uuid)
+-- ============================================================
+
+local RS = game:GetService("ReplicatedStorage")
+local PORTAL_TOLERANCE = 50
+
+-- Cari remote berdasarkan nama, tanpa menebak path persis. Knit membuat
+-- ulang folder Service saat respawn, jadi path di-cache tetapi divalidasi.
+local cachedTeleportRemote = nil
+local function findTeleportRemote()
+	if cachedTeleportRemote and cachedTeleportRemote.Parent then
+		return cachedTeleportRemote
+	end
+	cachedTeleportRemote = nil
+
+	local candidates = {}
+	for _, obj in ipairs(RS:GetDescendants()) do
+		if obj.Name == "RequestTeleport"
+			and (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) then
+			candidates[#candidates + 1] = obj
+		end
+	end
+	if #candidates == 0 then return nil end
+
+	for _, c in ipairs(candidates) do
+		local par = c.Parent
+		while par and par ~= RS do
+			if par.Name == "Services" or par.Name == "Service" then
+				cachedTeleportRemote = c
+				return c
+			end
+			par = par.Parent
+		end
+	end
+
+	cachedTeleportRemote = candidates[1]
+	return candidates[1]
+end
+
+local function generateUUID()
+	local template = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
+	return (string.gsub(template, "[xy]", function(c)
+		local v = (c == "x") and math.random(0, 0xF) or math.random(8, 0xB)
+		return string.format("%x", v)
+	end))
+end
+
+local function unequipWeapon()
+	local char = LocalPlayer and LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		pcall(function() hum:UnequipTools() end)
+	end
+end
+
+local function isLikelyInCombat()
+	local char = LocalPlayer and LocalPlayer.Character
+	if not char then return false end
+	if char:FindFirstChildOfClass("Tool") then return true end
+	local root = getRoot()
+	if root then
+		local b = findBoss(root.Position, 120)
+		if b then
+			local h = bossHum(b)
+			if h and h.Health > 0 then return true end
+		end
+	end
+	return false
+end
+
+-- Rute ke depan portal. true bila karakter berada di dekat portal.
+local function gotoPortal(token)
+	local root = getRoot()
+	if not root then return false end
+
+	if distanceToPortal(root) <= PORTAL_TOLERANCE then
+		return true
+	end
+
+	local startPos = root.Position
+	local tpRemote = findTeleportRemote()
+	local arrived = false
+
+	if tpRemote then
+		setStatus("Minta teleport ke Tugu...")
+		logForge("Portal: remote " .. tpRemote:GetFullName())
+		pcall(function()
+			if tpRemote:IsA("RemoteFunction") then
+				tpRemote:InvokeServer("Asura's Temple")
+			else
+				tpRemote:FireServer("Asura's Temple")
+			end
+		end)
+
+		local deadline = os.clock() + 10
+		while os.clock() < deadline do
+			if not RUNNING or engineToken ~= token then return false end
+			local cur = getRoot()
+			if cur and (cur.Position - startPos).Magnitude > 50 then
+				arrived = true
+				break
+			end
+			task.wait(0.1)
+		end
+
+		if not arrived then
+			if isLikelyInCombat() then
+				-- Senjata masih terhunus membuat server menolak teleport
+				-- selamanya. Turunkan dulu, tunggu jeda combat, lalu coba lagi
+				-- pada pemanggilan berikutnya.
+				unequipWeapon()
+				setStatus("Teleport ditolak (combat), menurunkan senjata...")
+				logForge("Portal: teleport ditolak, senjata diturunkan")
+				task.wait(3)
+				return false
+			end
+			logForge("Portal: teleport tidak terdeteksi, fallback CFrame Tugu")
+			teleportTo(Vector3.new(144.4, 126.7, 145.7))
+		end
+	else
+		logForge("Portal: RequestTeleport tidak ditemukan, CFrame langsung")
+	end
+
+	task.wait(0.3)
+	if not RUNNING or engineToken ~= token then return false end
+
+	setStatus("Menuju portal...")
+	teleportTo(PORTAL_POS)
+	task.wait(0.4)
+
+	local final = getRoot()
+	if final and distanceToPortal(final) > PORTAL_TOLERANCE then
+		local dist = distanceToPortal(final)
+		logForge(string.format("Portal: terlempar ke spawn, %.0f studs", dist))
+		setStatus(string.format("Terlempar ke spawn (%.0f), ulang rute...", dist))
+		return false
+	end
+	return true
+end
+
+-- Masuk arena. Nilai balik:
+--   "ok"       berhasil masuk
+--   "cooldown" ditolak server
+--   "retry"    perlu ulang rute
+--   "config"   remote tidak ditemukan (bukan cooldown)
+--   "aborted"  dihentikan pengguna
+local function enterArena(token)
+	setStatus("Sinkronisasi 1.5s...")
+	task.wait(1.5)
+	if not RUNNING or engineToken ~= token then return "aborted" end
+
+	local root = getRoot()
+	if root and distanceToPortal(root) > PORTAL_TOLERANCE then
+		return "retry"
+	end
+
+	local shared = RS:FindFirstChild("Shared")
+	local packages = shared and shared:FindFirstChild("Packages")
+	local knit = packages and packages:FindFirstChild("Knit")
+	local services = knit and knit:FindFirstChild("Services")
+	local partyService = services and services:FindFirstChild("PartyService")
+	local RF = partyService and partyService:FindFirstChild("RF")
+
+	if not RF then
+		logForge("Arena: PartyService.RF tidak ditemukan")
+		return "config"
+	end
+
+	local createRemote = RF:FindFirstChild("CreateParty")
+	if not createRemote then
+		logForge("Arena: CreateParty tidak ditemukan")
+		return "config"
+	end
+
+	setStatus("Mengetuk pintu arena...")
+	local success, done, response = false, false, nil
+	task.spawn(function()
+		local ok, resp = pcall(function()
+			return createRemote:InvokeServer("Asura's Incarnate")
+		end)
+		if ok then
+			response = resp
+			if resp == true then success = true end
+		else
+			logForge("Arena: CreateParty error " .. tostring(resp))
+		end
+		done = true
+	end)
+
+	local deadline = os.clock() + 5
+	while not done and os.clock() < deadline do
+		if not RUNNING or engineToken ~= token then return "aborted" end
+		task.wait(0.1)
+	end
+
+	if not success then
+		logForge("Arena: CreateParty ditolak (" .. tostring(response) .. ")")
+		return "cooldown"
+	end
+
+	local check = getRoot()
+	if check and distanceToPortal(check) > PORTAL_TOLERANCE then
+		logForge("Arena: terlempar setelah CreateParty")
+		return "retry"
+	end
+
+	local tier = math.clamp(math.floor(cfg.tier or 4), 1, 4)
+	logForge("Arena: pilih tier " .. tier)
+	local setTierRemote = RF:FindFirstChild("SetTier")
+	if setTierRemote then
+		for t = 1, tier do
+			pcall(function() setTierRemote:InvokeServer(t) end)
+			task.wait(0.2)
+		end
+	end
+
+	local activateRemote = RF:FindFirstChild("Activate")
+	if activateRemote then
+		pcall(function() activateRemote:InvokeServer() end)
+	end
+	task.wait(1)
+
+	setStatus("Masuk arena...")
+	local bossService = services and services:FindFirstChild("BossSpawnService")
+	local bossRE = bossService and bossService:FindFirstChild("RE")
+	local arenaReady = bossRE and bossRE:FindFirstChild("ArenaReady")
+	if arenaReady then
+		pcall(function() arenaReady:FireServer(generateUUID()) end)
+	end
+
+	return "ok"
+end
+
+-- Cooldown: reset tiap menit kelipatan 10 mengikuti jam dunia.
+local function cooldownRemaining()
+	local now = os.time()
+	local m = tonumber(os.date("%M", now)) or 0
+	local s = tonumber(os.date("%S", now)) or 0
+	return (600 - ((m % 10) * 60 + s)) % 600
+end
+
+local function waitCooldown(token)
+	while RUNNING and engineToken == token do
+		local remain = cooldownRemaining()
+		if remain <= 0 then break end
+
+		-- Bos bisa muncul lebih awal (mis. arena baru dibuka atau setelah
+		-- OFF/ON). Jangan tidur membuta: bila bos sudah terlihat, langsung
+		-- lanjut tarung daripada menunggu cooldown yang tidak relevan.
+		local root = getRoot()
+		if root and findBoss(root.Position, cfg.scanRadius) then
+			logForge("Cooldown dibatalkan: bos sudah terlihat")
+			return
+		end
+
+		setStatus(string.format("Cooldown bos %d:%02d",
+			math.floor(remain / 60), remain % 60))
+		task.wait(1)
+	end
+end
+
+
+-- ---------- UTIL ----------
+local function antiFall(root)
+	if not cfg.antiFall or not root then return end
+	local limit = math.max(1, tonumber(cfg.fallLimit) or 100)
+	if root.Position.Y < -limit then
+		local lift = math.max(0, tonumber(cfg.fallLift) or 50)
+		logForge(string.format(
+			"Anti fall: Y=%.0f < -%d, diangkat ke Y=%d",
+			root.Position.Y, limit, lift))
+		teleportTo(Vector3.new(root.Position.X, lift, root.Position.Z))
+	end
+end
+
+local function dodgeFrom(root, targetPos)
+	local dir = root.Position - targetPos
+	dir = Vector3.new(dir.X, 0, dir.Z)
+	if dir.Magnitude < 0.01 then dir = Vector3.new(0, 0, 1) end
+	local dist = math.max(1, tonumber(cfg.dodgeDist) or 40)
+	teleportTo(root.Position + dir.Unit * dist + Vector3.new(0, 10, 0))
+end
+
+-- ---------- LOOP PERTARUNGAN ----------
+-- Mengembalikan "kill" bila bos terbukti mati (karakter kembali ke pulau),
+-- atau "fail" bila harus mengulang rute.
+local function fightLoop(token)
+	spawnWaitStart = os.clock()
+	phase1Max = nil
+	trackedBoss = nil
+	lastTeleportPos = nil
+	arenaPos = nil
+	setPhase("TUNGGU_SPAWN")
+	logForge("Pertarungan dimulai, menunggu bos di arena")
+
+	while RUNNING and engineToken == token and gui.Parent do
+		local root = getRoot()
+		local hum = getHumanoid()
+
+		if not root or not hum then
+			setStatus("Menunggu karakter...")
+			task.wait(1)
+		elseif hum.Health <= 0 then
+			-- clearHover HANYA saat pertama kali masuk state mati, bukan
+			-- setiap dtk. Memanggilnya berulang menolkan kecepatan terus
+			-- dan membuat karakter tersentak setelah respawn.
+			if phaseName ~= "KARAKTER_MATI" then
+				setPhase("KARAKTER_MATI")
+				setStatus("Karakter mati, menunggu respawn...")
+				logForge("Karakter mati, menunggu respawn")
+				clearHover()
+			end
+			attacking = false
+			task.wait(1)
+		else
+			antiFall(root)
+
+			-- Setelah respawn dari state mati, mulai ulang dari scan awal
+			-- tetapi PERTAHANKAN phase1Max supaya transisi fase 2 yang
+			-- sudah terjadi tidak salah dibaca sebagai fase 1 lagi.
+			if phaseName == "KARAKTER_MATI" then
+				trackedBoss = nil
+				lastTeleportPos = nil
+				spawnWaitStart = os.clock()
+				setPhase("TUNGGU_SPAWN")
+				logForge("Karakter hidup lagi, memindai bos dari awal")
+			end
+
+			-- Dodge: menjauh saat HP karakter rendah.
+			-- Ambang HP diatur slider "Dodge di HP".
+			local dodgePct = math.clamp(tonumber(cfg.dodgeHp) or 25, 1, 99) / 100
+			if cfg.dodge and hum.Health / math.max(hum.MaxHealth, 1) < dodgePct then
+				local bossNow = findBoss(root.Position, cfg.scanRadius)
+				local bp = bossPart(bossNow)
+				if bp then
+					dodgeFrom(root, bp.Position)
+					setStatus(string.format("Dodge aktif (HP karakter %.0f%%)",
+						(hum.Health / math.max(hum.MaxHealth, 1)) * 100))
+					task.wait(0.5)
+				else
+					task.wait(0.2)
+				end
+			else
+				local boss, _ = resolveBoss(root.Position)
+
+				if phaseName == "TUNGGU_SPAWN" then
+					if boss then
+						local bh = bossHum(boss)
+						trackedBoss = boss
+						-- Simpan titik arena saat bos pertama terlihat. Dipakai
+						-- untuk mengenali "karakter sudah dipindah ke pulau".
+						if not arenaPos then
+							arenaPos = root.Position
+						end
+						if phase1Max and bh and bh.MaxHealth > phase1Max * 1.5 then
+							-- Boss muncul lagi dalam fase 2 (transisinya tidak
+							-- sempat tertangkap sebelum model dihapus).
+							setPhase("FIGHT_FASE_2")
+							logForge(string.format(
+								"Boss muncul lagi di fase 2: %s (MaxHealth %s)",
+								boss.Name, fmtHealth(bh.MaxHealth)))
+						else
+							phase1Max = bh and bh.MaxHealth or nil
+							setPhase("FIGHT_FASE_1")
+							logForge(string.format("Boss terdeteksi: %s (MaxHealth %s)",
+								boss.Name, fmtHealth(phase1Max or 0)))
+						end
+					elseif os.clock() - spawnWaitStart > SPAWN_TIMEOUT then
+						setStatus("Boss tidak muncul, ulangi rute...")
+						logForge("Boss tidak muncul dalam " .. SPAWN_TIMEOUT .. " detik")
+						return "fail"
+					else
+						setStatus("Menunggu boss spawn...")
+						task.wait(1)
+					end
+
+				elseif phaseName == "FIGHT_FASE_1" or phaseName == "FIGHT_FASE_2" then
+					if not boss then
+						-- Bos tidak terlihat dalam radius. Periksa referensi
+						-- terakhir: kalau masih hidup, berarti hanya menjauh
+						-- (terkena knockback / lari) -> kejar, JANGAN anggap mati.
+						local stillAlive = trackedBoss ~= nil
+							and trackedBoss.Parent ~= nil
+							and (function()
+								local h = bossHum(trackedBoss)
+								return h and h.Health > 0
+							end)()
+
+						if stillAlive then
+							-- Boss masih hidup tapi di luar radius scan.
+							-- Jangan teleport: karakter dibiarkan di tempat,
+							-- pengguna yang mengatur posisi sendiri.
+							setStatus("Boss di luar radius, mendekat manual...")
+							task.wait(0.5)
+						else
+							-- Model benar-benar dihapus. Bisa berarti transisi
+							-- fase (model baru dibuat) atau bos mati (server
+							-- akan memindahkan karakter ke pulau utama).
+							-- PRD: pembeda andal = TELEPORT PULANG, jadi jangan
+							-- putuskan kill di sini.
+							clearHover()
+							attacking = false
+							trackedBoss = nil
+							lastTeleportPos = nil
+							respawnStart = os.clock()
+							setPhase("TUNGGU_RESPAWN")
+							logForge("Boss hilang, menunggu model baru atau teleport pulang")
+						end
+					else
+						trackedBoss = boss
+						local bh = bossHum(boss)
+						local bp = bossPart(boss)
+						if bh then
+						end
+
+						-- Deteksi transisi: MaxHealth naik jadi 2x fase 1.
+						if bh and phase1Max and bh.MaxHealth > phase1Max * 1.5
+							and phaseName == "FIGHT_FASE_1" then
+							setPhase("FIGHT_FASE_2")
+							logForge(string.format(
+								"Transisi fase 2: MaxHealth %s -> %s",
+								fmtHealth(phase1Max), fmtHealth(bh.MaxHealth)))
+						end
+
+						-- Fase 1 juga bisa selesai bila HP <= 25% (tanpa MaxHealth berubah).
+						if phaseName == "FIGHT_FASE_1" and bh and phase1Max
+							and bh.Health <= phase1Max * 0.25 then
+							setPhase("FIGHT_FASE_2")
+							logForge(string.format("HP boss %.0f%% -> fase 2",
+								(bh.Health / phase1Max) * 100))
+						end
+
+						-- Melayang menghampiri bos bila di luar jangkauan.
+						if bp then
+							local dx, dz = root.Position.X - bp.Position.X, root.Position.Z - bp.Position.Z
+							local horizontal = math.sqrt(dx * dx + dz * dz)
+							local engaged = false
+
+							if cfg.glide then
+								engaged = glideToBoss(root, hum, bp.Position)
+							end
+
+							-- Pegang senjata begitu mendekat, supaya siap ayun.
+							local tool = nil
+							if cfg.autoWeapon then
+								tool = weapon.equip()
+							end
+
+							if engaged then
+								-- Sudah di atas bos: ayun bila diizinkan.
+								if cfg.autoSwing then
+									if not tool then
+										setStatus(phaseName .. ": senjata tidak ditemukan di Backpack")
+									else
+										if os.clock() - lastSwingAt >= cfg.swingDelay then
+											lastSwingAt = os.clock()
+											weapon.swing()
+										end
+										setStatus(string.format("%s: menyerang %s (%s)",
+											phaseName, boss.Name, tool.Name))
+									end
+								else
+									setStatus(string.format("%s: %s (HP %s/%s, siap serang)",
+										phaseName, boss.Name,
+										fmtHealth(bh and bh.Health or 0),
+										fmtHealth(bh and bh.MaxHealth or 0)))
+								end
+								task.wait(0.05)
+							else
+								setStatus(string.format("%s: %s (HP %s/%s, jarak %d)",
+									phaseName, boss.Name,
+									fmtHealth(bh and bh.Health or 0),
+									fmtHealth(bh and bh.MaxHealth or 0),
+									math.floor(horizontal)))
+								task.wait(0.08)
+							end
+						else
+							setStatus(phaseName .. ": " .. boss.Name .. " (posisi tidak terbaca)")
+							task.wait(0.3)
+						end
+					end
+
+				elseif phaseName == "TUNGGU_RESPAWN" then
+					-- Bos bisa muncul lagi (fase 2 / model dibuat ulang) atau
+					-- karakter sudah dipindah server ke pulau utama (kill).
+					-- clearHover cukup sekali saat masuk state; memanggilnya
+					-- tiap 0,5 detik menolkan kecepatan terus-menerus dan
+					-- membuat karakter tersentak/berjalan.
+					attacking = false
+					local elapsed = os.clock() - respawnStart
+					local homeDistance = distanceToPortal(root)
+					-- Utamakan acuan titik arena (pasti benar). Koordinat portal
+					-- hanya dipakai bila titik arena belum tercatat.
+					local wentHome
+					if arenaPos then
+						wentHome = movedAwayFromArena(root)
+					else
+						wentHome = homeDistance < RETURN_MAX_DISTANCE
+					end
+
+					if boss then
+						-- Bos hidup mengalahkan sinyal lain: jangan pernah
+						-- menghitung kill saat masih ada bos.
+						local bh = bossHum(boss)
+						local isPhase2 = bh and phase1Max and bh.MaxHealth > phase1Max * 1.5
+						trackedBoss = boss
+						if isPhase2 then
+							setPhase("FIGHT_FASE_2")
+							logForge("Boss muncul lagi di fase 2, lanjut serang")
+						else
+							setPhase("FIGHT_FASE_1")
+							logForge("Boss muncul lagi (fase 1), lanjut serang")
+						end
+					elseif wentHome then
+						kills = kills + 1
+						setPhase("SELESAI")
+						if setKillText then setKillText(kills) end
+						logForge(string.format(
+							"Boss defeated (total %d), kembali ke pulau (jarak portal %.0f)",
+							kills, homeDistance))
+						return "kill"
+					elseif elapsed > RETURN_TIMEOUT then
+						-- Tidak ada bos baru dan karakter tidak pindah. Kill
+						-- TIDAK dihitung: satu-satunya bukti sah adalah
+						-- teleport pulang (PRD).
+						setPhase("SELESAI")
+						setStatus("Timeout: bos hilang, teleport pulang tidak terdeteksi")
+						logForge(string.format(
+							"Timeout %.0fs: bos hilang tanpa teleport pulang (kill tidak dihitung)",
+							elapsed))
+						return "fail"
+					else
+						setStatus(string.format(
+							"Menunggu bos/teleport pulang (%.0fs)...", elapsed))
+						task.wait(0.5)
+					end
+				end
+			end
+		end
+	end
+
+	attacking = false
+	clearHover()
+	return "fail"
+end
+
+-- ============================================================
+-- SIKLUS PENUH: portal -> masuk arena -> tarung -> cooldown -> ulang
+-- ============================================================
+local function fullCycle(token)
+	local attempts = 0
+
+	while RUNNING and engineToken == token and gui.Parent do
+		attempts = attempts + 1
+
+		-- 1. Sudah di arena? Kalau ya, langsung tarung.
+		setPhase("SCAN_AWAL")
+		local root = getRoot()
+		local bossHere = root and findBoss(root.Position, cfg.scanRadius)
+		if bossHere then
+			logForge("Bos sudah terlihat, langsung tarung")
+			local result = fightLoop(token)
+			if result == "kill" then
+				setPhase("COOLDOWN")
+				logForge("Kill selesai, menunggu cooldown")
+				waitCooldown(token)
+			elseif result == "fail" then
+				local remain = cooldownRemaining()
+				if remain > 0 then
+					setPhase("TUNGGU_COOLDOWN")
+					logForge(string.format(
+						"Tarung gagal, cooldown %d:%02d",
+						math.floor(remain / 60), remain % 60))
+					waitCooldown(token)
+				end
+			end
+		else
+			-- 2. Rute portal.
+			setPhase("KE_PORTAL")
+			if not gotoPortal(token) then
+				setStatus("Gagal mencapai portal, ulangi...")
+				task.wait(3)
+			else
+				-- 3. Masuk arena.
+				setPhase("BUKA_UI")
+				local result = enterArena(token)
+
+				if result == "aborted" or not (RUNNING and engineToken == token) then
+					break
+				elseif result == "config" then
+					setStatus("PartyService belum siap, ulangi...")
+					logForge("PartyService belum siap")
+					task.wait(3)
+				elseif result == "retry" then
+					setStatus("Terlempar, ulangi rute...")
+					task.wait(1)
+				elseif result == "cooldown" then
+					-- 4. Cooldown: tunggu menit kelipatan 10.
+					setPhase("TUNGGU_COOLDOWN")
+					logForge("Bos cooldown, menunggu menit kelipatan 10")
+					waitCooldown(token)
+				elseif result == "ok" then
+					setPhase("TUNGGU_TELEPORT")
+					logForge("Masuk arena, menunggu teleport sistem")
+					task.wait(3)
+					if not (RUNNING and engineToken == token) then break end
+
+					-- 5. Tarung.
+					local fight = fightLoop(token)
+					if fight == "kill" then
+						setPhase("COOLDOWN")
+						logForge("Kill selesai, menunggu cooldown")
+						waitCooldown(token)
+					elseif fight == "fail" then
+						-- Bos tidak muncul / hilang tanpa bukti mati. Jendela
+						-- arena kemungkinan sudah terpakai, jadi tunggu
+						-- kelipatan 10 menit berikutnya dulu sebelum mengetuk
+						-- pintu lagi. Ini mencegah spam CreateParty.
+						local remain = cooldownRemaining()
+						if remain > 0 then
+							setPhase("TUNGGU_COOLDOWN")
+							logForge(string.format(
+								"Gagal masuk/tarung, cooldown %d:%02d",
+								math.floor(remain / 60), remain % 60))
+							waitCooldown(token)
+						end
+					end
+				end
+			end
+		end
+
+		if not (RUNNING and engineToken == token) then break end
+		if attempts > 1000 then
+			logForge("Batas percobaan tercapai, berhenti")
+			break
+		end
+		task.wait(1)
+	end
+end
+
+
+-- ============================================================
+-- RAID ENGINE — siklus wave berbasis mob
+-- ------------------------------------------------------------
+-- Alur yang diminta:
+--   1. Di arena raid, pindai mob terdekat.
+--   2. Terbang menghampiri, lalu serang saat sudah dekat.
+--   3. Mob habis -> berhenti menyerang, turun dan BERDIRI DI TANAH.
+--   4. Standby 3 detik, lalu pindai lagi.
+--   5. Ulangi sampai wave 10.
+--   6. Karakter mati -> berhenti menyerang, berhenti melayang,
+--      kembali ke mode standby (tidak memaksa serang).
+--
+-- Berbeda dari v2: di sini wave dihitung dari SIKLUS MOB HABIS,
+-- bukan dibaca dari UI/atribut game. Satu siklus "mob habis -> jeda 3 dtk"
+-- menaikkan wave satu langkah.
+-- ============================================================
+
+local RAID_KEYWORDS = {
+	"zombie", "delver", "bomber", "skeleton", "deathaxe", "rogue", "elite",
+	"blight", "reaper", "slime", "blazing", "crystal", "diamond", "prismarine",
+	"orc", "yeti", "cthulhu", "chuthlu", "golem", "demonic", "mountain",
+	"ape", "panda", "oni", "hellbringer", "asura", "abyssal", "watcher",
+}
+
+local raid = {
+	waveGap = 3,
+	scanInterval = 0.4,
+	maxWave = 10,
+	tolerance = 15,
+	maxHeightDiff = 2000,
+	landDist = 6,
+	tick = 1 / 30,
+
+	running = false,
+	token = 0,
+	wave = 0,
+	target = nil,
+	attacking = false,
+	lastSearchAt = 0,
+	gapUntil = 0,
+	alignPos = nil,
+	alignOri = nil,
+	attach = nil,
+	noclipConn = nil,
+}
+
+local function raidClearHover()
+	if raid.alignPos then pcall(function() raid.alignPos:Destroy() end) end
+	if raid.alignOri then pcall(function() raid.alignOri:Destroy() end) end
+	if raid.attach then pcall(function() raid.attach:Destroy() end) end
+	raid.alignPos, raid.alignOri, raid.attach = nil, nil, nil
+end
+
+local function raidSetupHover(root)
+	if raid.alignPos and (not raid.alignPos.Parent or raid.alignPos.Parent ~= root) then
+		raidClearHover()
+	end
+	if raid.alignPos then return end
+
+	raid.attach = Instance.new("Attachment")
+	raid.attach.Name = "ForgeRaidAttach"
+	raid.attach.Parent = root
+
+	raid.alignPos = Instance.new("AlignPosition")
+	raid.alignPos.Name = "ForgeRaidPos"
+	raid.alignPos.Mode = Enum.PositionAlignmentMode.OneAttachment
+	raid.alignPos.Attachment0 = raid.attach
+	raid.alignPos.MaxForce = 1e6
+	raid.alignPos.MaxVelocity = math.clamp(cfg.glideSpeed, 5, 400)
+	raid.alignPos.Responsiveness = 40
+	raid.alignPos.RigidityEnabled = false
+	raid.alignPos.Position = root.Position
+	raid.alignPos.Parent = root
+
+	raid.alignOri = Instance.new("AlignOrientation")
+	raid.alignOri.Name = "ForgeRaidOri"
+	raid.alignOri.Mode = Enum.OrientationAlignmentMode.OneAttachment
+	raid.alignOri.Attachment0 = raid.attach
+	raid.alignOri.MaxTorque = 1e6
+	raid.alignOri.Responsiveness = 50
+	raid.alignOri.RigidityEnabled = false
+	raid.alignOri.Parent = root
+end
+
+local function raidEnableNoclip()
+	if raid.noclipConn then return end
+	raid.noclipConn = game:GetService("RunService").Stepped:Connect(function()
+		local char = LocalPlayer and LocalPlayer.Character
+		if not char then return end
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then part.CanCollide = false end
+		end
+	end)
+end
+
+local function raidDisableNoclip()
+	if raid.noclipConn then
+		pcall(function() raid.noclipConn:Disconnect() end)
+		raid.noclipConn = nil
+	end
+	local char = LocalPlayer and LocalPlayer.Character
+	if not char then return end
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+			part.CanCollide = true
+		end
+	end
+end
+
+-- Pindai mob raid terdekat. Menolak dummy (MaxHealth >= 1e6) dan
+-- objek yang terlalu jauh secara vertikal.
+local function raidFindMob(rootPos, radius)
+	local best, bestDist = nil, radius
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("Model") and obj ~= LocalPlayer.Character then
+			local hum = obj:FindFirstChildOfClass("Humanoid")
+			local part = obj:FindFirstChild("Head") or obj:FindFirstChild("HumanoidRootPart")
+			if hum and part and hum.Health > 0 and hum.MaxHealth < 1e6 then
+				local lower = string.lower(obj.Name)
+				local isTarget = false
+				for _, kw in ipairs(RAID_KEYWORDS) do
+					if string.find(lower, kw, 1, true) then
+						isTarget = true
+						break
+					end
+				end
+				if isTarget then
+					local mobPos = part.Position
+					if math.abs(rootPos.Y - mobPos.Y) <= raid.maxHeightDiff then
+						local d = (rootPos - mobPos).Magnitude
+						if d < bestDist then
+							bestDist = d
+							best = obj
+						end
+					end
+				end
+			end
+		end
+	end
+	return best
+end
+
+-- Serangan memakai jalur yang sama dengan Asura: Activate + remote + VIM.
+local function raidAttackOnce(mob)
+	local tool = weapon.held()
+	if not tool then return end
+	pcall(function() tool:Activate() end)
+	for _, remote in ipairs(tool:GetDescendants()) do
+		if remote:IsA("RemoteEvent") then
+			pcall(function() remote:FireServer(mob) end)
+			pcall(function() remote:FireServer() end)
+		end
+	end
+
+	local vim = game:GetService("VirtualInputManager")
+	if not vim then return end
+	local x, y = weapon.point()
+	pcall(function()
+		vim:SendMouseMoveEvent(x, y, game)
+		vim:SendMouseButtonEvent(x, y, 0, true, game, 1)
+		vim:SendMouseButtonEvent(x, y, 0, false, game, 1)
+	end)
+end
+
+-- Mode standby: karakter berdiri di tanah, hover dilepas, senjata turun.
+local function raidStandby(root, hum)
+	raidClearHover()
+	raidDisableNoclip()
+	if hum then
+		hum.PlatformStand = false
+		hum.AutoRotate = true
+	end
+	local tool = weapon.held()
+	if tool then
+		local n = string.lower(tool.Name)
+		if not (n:find("pick", 1, true) or n:find("drill", 1, true)) then
+			pcall(function() hum:UnequipTools() end)
+		end
+	end
+end
+
+local function raidStopAttack()
+	raid.attacking = false
+end
+
+local function raidStartAttack()
+	if raid.attacking then return end
+	raid.attacking = true
+	task.spawn(function()
+		while raid.running and raid.target do
+			local mob = raid.target
+			local mh = mob and mob:FindFirstChildOfClass("Humanoid")
+			if not mob or not mob.Parent or not mh or mh.Health <= 0 then break end
+			raidAttackOnce(mob)
+			task.wait(0.25)
+		end
+		raid.attacking = false
+	end)
+end
+
+-- Satu langkah raid. Mengembalikan nama keadaan untuk log/status.
+local function raidStep(token)
+	local char = LocalPlayer and LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not (hum and root) then return "nochar" end
+
+	-- Karakter mati: berhenti menyerang & melayang, kembali standby.
+	if hum.Health <= 0 then
+		raidStopAttack()
+		raidClearHover()
+		raidDisableNoclip()
+		raid.target = nil
+		return "dead"
+	end
+
+	-- Wave sudah mencapai batas: selesai.
+	if raid.wave >= raid.maxWave then
+		raidStopAttack()
+		raidStandby(root, hum)
+		raid.target = nil
+		return "done"
+	end
+
+	-- Jeda antar wave: standby DI TANAH selama raid.waveGap detik.
+	if raid.gapUntil > 0 then
+		local left = raid.gapUntil - os.clock()
+		raidStandby(root, hum)
+		raidStopAttack()
+		raid.target = nil
+		if left <= 0 then
+			raid.gapUntil = 0
+			raid.wave = raid.wave + 1
+			logForge(string.format("Raid wave %d/%d dimulai", raid.wave, raid.maxWave))
+			return "scan"
+		end
+		setStatus(string.format("Raid standby %.1fs (wave %d/%d)",
+			left, raid.wave, raid.maxWave))
+		return "gap"
+	end
+
+	-- Buang target tidak valid.
+	if raid.target then
+		local mh = raid.target:FindFirstChildOfClass("Humanoid")
+		if not raid.target.Parent or not mh or mh.Health <= 0 then
+			raidStopAttack()
+			raid.target = nil
+		end
+	end
+
+	-- Cari mob.
+	local now = os.clock()
+	if not raid.target and now - raid.lastSearchAt >= raid.scanInterval then
+		raid.lastSearchAt = now
+		local found = raidFindMob(root.Position, cfg.scanRadius)
+		if found then
+			raid.target = found
+			-- Mob pertama: wave 1 dimulai.
+			if raid.wave == 0 then raid.wave = 1 end
+			logForge(string.format("Raid target: %s (wave %d)", found.Name, raid.wave))
+		end
+	end
+
+	if raid.target then
+		raidEnableNoclip()
+		pcall(function() weapon.equip() end)
+
+		local mh = raid.target:FindFirstChildOfClass("Humanoid")
+		local part = raid.target:FindFirstChild("HumanoidRootPart")
+			or raid.target:FindFirstChild("Head")
+		if not mh or not part or mh.Health <= 0 then
+			raidStopAttack()
+			raid.target = nil
+			return "retarget"
+		end
+
+		local mobPos = part.Position
+		local height = math.clamp(cfg.glideHeight, 0, 40)
+		local goal = mobPos + Vector3.new(0, height, 1.5)
+
+		raidSetupHover(root)
+		hum.PlatformStand = true
+		hum.AutoRotate = false
+		raid.alignPos.MaxVelocity = math.clamp(cfg.glideSpeed, 5, 400)
+		raid.alignPos.Position = goal
+		-- Hadap ke mob, tanpa roll (basis eksplisit seperti glide Asura).
+		local flat = Vector3.new(mobPos.X - root.Position.X, 0, mobPos.Z - root.Position.Z)
+		local yaw = (flat.Magnitude > 0.01) and (math.atan2 or math.atan)(-flat.X, -flat.Z) or 0
+		local c, s = math.cos(yaw), math.sin(yaw)
+		pcall(function()
+			raid.alignOri.CFrame = CFrame.fromMatrix(
+				goal, Vector3.new(c, 0, -s), Vector3.new(-s, 0, -c), Vector3.new(0, 1, 0))
+		end)
+
+		local dist = (root.Position - mobPos).Magnitude
+		local tolerance = math.abs(height) + raid.tolerance
+		if dist <= tolerance then
+			setStatus(string.format("Raid serang %s (wave %d/%d)",
+				raid.target.Name, raid.wave, raid.maxWave))
+			raidStartAttack()
+			return "attack"
+		end
+
+		setStatus(string.format("Raid kejar %s (%.0f studs)",
+			raid.target.Name, dist))
+		return "chase"
+	end
+
+	-- Tidak ada mob: wave selesai. Jeda 3 detik SELALU dimulai di sini,
+	-- tidak menunggu karakter menyentuh tanah.
+	--
+	-- BUG yang pernah terjadi: jeda hanya dimulai bila Raycast berhasil
+	-- DAN karakter sudah dekat tanah. Kalau raycast gagal (mis. arena
+	-- bertingkat / di atas void), cabang mendarat tidak pernah tercapai,
+	-- wave tidak pernah naik, dan karakter melayang terus.
+	raidStopAttack()
+	raid.target = nil
+	raid.standby = true
+
+	raidStandby(root, hum)
+
+	local hit = nil
+	pcall(function()
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = { char }
+		params.IgnoreWater = true
+		hit = workspace:Raycast(root.Position, Vector3.new(0, -500, 0), params)
+	end)
+
+	-- Mendarat rapi bila tanah terdeteksi dan karakter belum di tanah.
+	if hit and (root.Position.Y - hit.Position.Y) > raid.landDist then
+		pcall(function()
+			char:PivotTo(CFrame.new(Vector3.new(root.Position.X, hit.Position.Y + 3.5, root.Position.Z)))
+		end)
+	end
+
+	raid.gapUntil = os.clock() + raid.waveGap
+	raid.lastSearchAt = 0
+	setStatus(string.format("Raid wave %d/%d selesai, standby %.0fs",
+		raid.wave, raid.maxWave, raid.waveGap))
+	logForge(string.format("Raid wave %d clear, jeda %.0fs", raid.wave, raid.waveGap))
+	return "clear"
+end
+
+function raidStart()
+	if raid.running then return end
+
+	-- Jangan jalankan dua mesin hover sekaligus pada satu karakter.
+	if RUNNING then
+		setStatus("Matikan Asura dulu sebelum Raid")
+		logForge("Raid ditolak: Asura masih berjalan")
+		return
+	end
+
+	raid.running = true
+	raid.token = raid.token + 1
+	local myToken = raid.token
+
+	raid.wave = 0
+	raid.target = nil
+	raid.attacking = false
+	raid.gapUntil = 0
+	raid.lastSearchAt = 0
+
+	setPhase("RAID_MULAI")
+	logForge("Raid dimulai")
+
+	-- Simpan mode + antrekan script agar setelah pindah place
+	-- (raid/guild/pulau) UI dan mesin muncul lagi sendiri.
+	pcall(persist.save, "raid")
+	pcall(persist.queueRejoin)
+
+	task.spawn(function()
+		local lastLogged = nil
+		while raid.running and raid.token == myToken and gui.Parent do
+			local ok, state = pcall(raidStep, myToken)
+			if not ok then
+				logForge("Raid error: " .. tostring(state))
+			elseif state == "dead" then
+				setStatus("Raid: karakter mati, standby")
+				-- Catat sekali saja, bukan tiap tick (loop berjalan 30x/dtk).
+				if lastLogged ~= "dead" then
+					logForge("Raid: karakter mati, kembali standby")
+				end
+			elseif state == "done" then
+				setStatus(string.format("Raid selesai %d wave", raid.maxWave))
+				logForge(string.format("Raid selesai %d wave", raid.maxWave))
+				raid.running = false
+				break
+			end
+			lastLogged = state
+			task.wait(raid.tick)
+		end
+
+		raidClearHover()
+		raidDisableNoclip()
+		raid.target = nil
+		raid.attacking = false
+	end)
+end
+
+function raidStop()
+	if not raid.running then return end
+	raid.running = false
+	raid.token = raid.token + 1
+	raid.target = nil
+	raid.attacking = false
+	raid.gapUntil = 0
+
+	-- Mode dimatikan: hapus state agar tidak dilanjutkan otomatis
+	-- setelah pindah place.
+	pcall(persist.clear)
+
+	local char = LocalPlayer and LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	raidClearHover()
+	raidDisableNoclip()
+	if hum then
+		hum.PlatformStand = false
+		hum.AutoRotate = true
+		pcall(function() hum:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+	end
+	setPhase("BERHENTI")
+	logForge("Raid dihentikan")
+end
+
+local function ensureLoop()
+	if RUNNING then return end
+
+	-- Sama seperti Raid: satu mesin hover pada satu karakter.
+	if raid.running then
+		setStatus("Matikan Raid dulu sebelum Asura")
+		logForge("Asura ditolak: Raid masih berjalan")
+		if asuraToggleRef then asuraToggleRef.Set(false) end
+		return
+	end
+
+	RUNNING = true
+	engineToken = engineToken + 1
+	local myToken = engineToken
+
+	-- Reset SEMUA state tarung. Tanpa ini, start ulang (OFF lalu ON) bisa
+	-- mewarisi phaseName/trackedBoss dari pertarungan sebelumnya sehingga
+	-- bos baru dideteksi tetapi tidak pernah diserang.
+	spawnWaitStart = os.clock()
+	respawnStart = 0
+	phase1Max = nil
+	trackedBoss = nil
+	lastTeleportPos = nil
+	arenaPos = nil
+	lastSwingAt = 0
+	attacking = false
+	stopGlide()
+	setPhase("MENUNGGU")
+
+	-- Simpan mode + antrekan script agar setelah pindah place
+	-- (arena/guild/pulau) UI dan mesin muncul lagi sendiri.
+	pcall(persist.save, "asura")
+	pcall(persist.queueRejoin)
+
+	task.spawn(function()
+		while RUNNING and engineToken == myToken do
+			local ok, err = pcall(fullCycle, myToken)
+			if ok then
+				break
+			end
+			logForge("Error: " .. tostring(err))
+			pcall(clearHover)
+			attacking = false
+			if engineToken ~= myToken or not RUNNING then break end
+			task.wait(3)
+		end
+
+		-- Engine berhenti. JANGAN mematikan toggle sendiri: itu membuat
+		-- tombol "Asura's" berubah OFF tanpa disentuh pengguna.
+		-- Toggle hanya boleh berubah karena aksi pengguna (klik OFF atau
+		-- STOP DARURAT), atau saat engine benar-benar keluar dari siklus.
+		-- Di sini kita hanya merapikan state internal dan menjelaskan
+		-- alasannya di log supaya perilakunya tidak membingungkan.
+		if engineToken == myToken then
+			RUNNING = false
+			clearHover()
+			setPhase("BERHENTI")
+			setStatus("Engine berhenti")
+			logForge("Engine berhenti; tombol Asura's tidak diubah otomatis")
+		end
+	end)
+end
+
+local function stopLoop()
+	-- STOP darurat harus mematikan KEDUA mesin (Asura dan Raid),
+	-- karena keduanya bisa berjalan bersamaan tanpa disadari.
+	if raidStop then pcall(raidStop) end
+
+	if not RUNNING then return end
+	RUNNING = false
+	engineToken = engineToken + 1
+	attacking = false
+	clearHover()
+	setPhase("BERHENTI")
+	setStatus("Dihentikan")
+	logForge("STOP darurat ditekan")
+
+	-- Mode dimatikan: hapus state agar tidak dilanjutkan otomatis.
+	pcall(persist.clear)
+end
+
+arenaStart = ensureLoop
+arenaStop = stopLoop
+
+-- ===== MULAI =====
+setPage("General")
+setOpen(true)
+
+-- ------------------------------------------------------------
+-- AUTO-RESUME setelah pindah place
+-- ------------------------------------------------------------
+-- Saat script dimuat ulang di place baru (arena raid / guild / pulau),
+-- state dari sesi sebelumnya dibaca. Bila sebelumnya Asura atau Raid
+-- sedang jalan, mesin dinyalakan lagi otomatis tanpa perlu klik.
+--
+-- Tunggu karakter siap dulu: di place baru Character bisa belum ada.
+task.spawn(function()
+	if not persist.available() then return end
+
+	local st = persist.read()
+	if not st or not st.mode or st.mode == "off" then return end
+
+	-- Pulihkan pengaturan yang tersimpan.
+	if tonumber(st.tier) then cfg.tier = tonumber(st.tier) end
+	if tonumber(st.raidTier) then cfg.raidTier = tonumber(st.raidTier) end
+	if tonumber(st.height) then cfg.glideHeight = tonumber(st.height) end
+	if tonumber(st.speed) then cfg.glideSpeed = tonumber(st.speed) end
+	if tonumber(st.scan) then cfg.scanRadius = tonumber(st.scan) end
+	if st.raidRetry == "true" then cfg.raidRetry = true end
+
+	-- Tunggu karakter dan bos/mob tersedia.
+	local waited = 0
+	while waited < 30 do
+		local char = LocalPlayer and LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum and hum.Health > 0 then break end
+		task.wait(0.5)
+		waited = waited + 0.5
+	end
+	if waited >= 30 then
+		logForge("Rejoin: karakter tidak siap, auto-resume dibatalkan")
+		return
+	end
+
+	task.wait(1)
+
+	if st.mode == "raid" then
+		logForge("Rejoin: melanjutkan mode Raid")
+		if raidStart then pcall(raidStart) end
+	elseif st.mode == "asura" then
+		logForge("Rejoin: melanjutkan mode Asura")
+		if arenaStart then pcall(arenaStart) end
+	end
+end)
