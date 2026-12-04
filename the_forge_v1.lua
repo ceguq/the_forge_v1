@@ -2663,7 +2663,7 @@ local raid = {
 	--
 	-- Sekarang mob dipindai maksimal tiap 0.4 detik, dan referensi target
 	-- dipegang terus selama masih valid (tidak dipindai ulang).
-	lastWaveReadAt = 0,
+	lastWaveReadAt = -999,
 	cachedWave = nil,
 	charsCache = nil,
 }
@@ -2958,16 +2958,21 @@ local function raidWaveFromAttributes()
 end
 
 local function raidReadWave()
-	-- Cache 0.3 detik. Membaca teks GUI tiap tick (30x/dtk) ikut
-	-- membebani frame saat mob banyak.
+	-- Cache berbasis WAKTU, bukan berbasis nilai.
+	--
+	-- BUG LAG: versi sebelumnya memakai `cachedWave ~= nil` sebagai syarat.
+	-- Bila wave tidak terbaca (label tidak cocok / belum muncul), nilainya
+	-- nil selamanya, syarat itu selalu gagal, dan pemindaian penuh PlayerGui
+	-- berjalan 30x/detik. Itu penyebab utama lag saat membunuh mob.
+	--
+	-- Sekarang penanda waktu dipakai sendiri, jadi nil pun tetap di-cache.
 	local now = os.clock()
-	if raid.cachedWave ~= nil and now - raid.lastWaveReadAt < 0.3 then
+	if (now - raid.lastWaveReadAt) < 0.5 then
 		return raid.cachedWave
 	end
-	local w = raidWaveFromText() or raidWaveFromAttributes()
 	raid.lastWaveReadAt = now
-	raid.cachedWave = w
-	return w
+	raid.cachedWave = raidWaveFromText() or raidWaveFromAttributes()
+	return raid.cachedWave
 end
 
 local function raidIsDummy(name)
