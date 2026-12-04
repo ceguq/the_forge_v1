@@ -12,6 +12,46 @@ local LocalPlayer = Players.LocalPlayer
 local okG, g = pcall(function() return getgenv() end)
 local genv = (okG and g) or _G
 
+-- ------------------------------------------------------------
+-- PENJAGA RE-ENTRY (WAJIB)
+-- ------------------------------------------------------------
+-- Bug fatal yang pernah terjadi: script memanggil queue_on_teleport setiap
+-- kali dimuat. Executor (Velocity) menjalankan antrean itu, script dimuat
+-- lagi, memasang antrean lagi, dan seterusnya. Hasilnya puluhan eksekusi
+-- dalam satu detik yang membuat server memutus koneksi (Error Code 256).
+--
+-- Log bukti: 52x "Raid dimulai" dan 47x "Rejoin: melanjutkan mode Raid"
+-- dalam waktu 03:05:57 yang sama.
+--
+-- Penjaga ini mencatat Place ID + waktu boot terakhir. Bila script dimuat
+-- ulang untuk place yang SAMA dalam jendela singkat, eksekusi kedua dan
+-- seterusnya dibatalkan sebelum menyentuh apa pun.
+--
+-- Penanda disimpan di genv sehingga bertahan antar-eksekusi dalam satu
+-- sesi, tetapi otomatis hilang saat Roblox/executor restart.
+local BOOT_GUARD_WINDOW = 5 -- detik
+
+do
+	local placeId = tostring(game.PlaceId)
+	local now = os.clock()
+	local guard = genv.__forgeBootGuard
+
+	-- Izinkan pengguna memaksa eksekusi (mis. menekan Execute lagi).
+	local forced = genv.__forgeForceBoot == true
+	genv.__forgeForceBoot = nil
+
+	-- Anggap "boot ganda" hanya bila place sama DAN masih dalam jendela.
+	if not forced and type(guard) == "table" and guard.place == placeId
+		and type(guard.at) == "number" and (now - guard.at) < BOOT_GUARD_WINDOW then
+		warn("[Orvix] Boot ganda terdeteksi untuk place " .. placeId
+			.. " (" .. string.format("%.1f", now - guard.at) .. "s lalu). Dibatalkan."
+			.. " Set getgenv().__forgeForceBoot = true untuk memaksa.")
+		return
+	end
+
+	genv.__forgeBootGuard = { place = placeId, at = now }
+end
+
 -- Bersihkan instance lama (koneksi lama diputus lewat __OrvixUnload)
 pcall(function()
 	if genv.__OrvixUnload then genv.__OrvixUnload() end
@@ -221,8 +261,19 @@ function persist.clear()
 end
 
 -- Antrekan pemanggilan ulang script. Hanya berlaku bila url diisi.
-function persist.queueRejoin()
+--
+-- PENTING: setiap place hanya boleh memasang antrean SEKALI.
+-- Tanpa penjagaan ini, executor menjalankan antrean, script dimuat ulang,
+-- memasang antrean lagi -> rekursi tak terbatas -> server memutus
+-- koneksi (Error Code 256).
+function persist.queueRejoin(force)
 	if persist.url == "" then
+		return false
+	end
+
+	local placeId = tostring(game.PlaceId)
+	genv.__forgeQueued = genv.__forgeQueued or {}
+	if genv.__forgeQueued[placeId] and not force then
 		return false
 	end
 
@@ -234,7 +285,12 @@ function persist.queueRejoin()
 
 	local payload = string.format(
 		"pcall(function() loadstring(game:HttpGet(%q))() end)", persist.url)
-	return pcall(fn, payload)
+
+	local ok = pcall(fn, payload)
+	if ok then
+		genv.__forgeQueued[placeId] = os.clock()
+	end
+	return ok
 end
 
 -- Catatan boot lintas place: ditulis setiap kali script dimuat, apa pun
