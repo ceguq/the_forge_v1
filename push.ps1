@@ -5,14 +5,21 @@
 #   .\push.ps1
 #   .\push.ps1 -Message "tambah fitur raid"
 #
-# Pertama kali akan muncul dialog login GitHub di browser.
-# Setelah itu kredensial tersimpan dan push berjalan otomatis.
+# Kredensial sudah tersimpan (akun ceguq), jadi push berjalan tanpa
+# dialog. Skrip ini tidak akan menggantung: kalau kredensial hilang,
+# ia gagal cepat dan memberi tahu apa yang harus dilakukan.
 # ============================================================
 param(
     [string]$Message = ""
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
+
+# Jangan pernah membuka dialog login di tengah push. Kalau kredensial
+# hilang, kita ingin gagal cepat, bukan menggantung menunggu jendela.
+$env:GCM_INTERACTIVE = "never"
+$env:GIT_TERMINAL_PROMPT = "0"
+
 $repo = "E:\Project_Script\SCRIPT_V4.2"
 Set-Location $repo
 
@@ -41,9 +48,13 @@ Write-Host "`nCommit..." -ForegroundColor Cyan
 git add -A
 git commit -m $Message
 
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "`nCommit gagal (kode $LASTEXITCODE)." -ForegroundColor Red
+    exit 1
+}
+
 Write-Host "`nPush ke GitHub..." -ForegroundColor Cyan
-# GCM_INTERACTIVE memungkinkan login browser saat pertama kali.
-git push origin main
+git push origin main 2>&1 | ForEach-Object { Write-Host "  $_" }
 
 if ($LASTEXITCODE -eq 0) {
     Write-Host "`nBerhasil. Script terbaru sudah di GitHub." -ForegroundColor Green
@@ -51,5 +62,7 @@ if ($LASTEXITCODE -eq 0) {
     Write-Host '  loadstring(game:HttpGet("https://raw.githubusercontent.com/ceguq/the_forge_v1/main/the_forge_v1.lua"))()' -ForegroundColor Gray
 } else {
     Write-Host "`nPush gagal (kode $LASTEXITCODE)." -ForegroundColor Red
-    Write-Host "Kalau muncul pesan login, selesaikan di browser lalu jalankan ulang." -ForegroundColor Yellow
+    Write-Host "Kredensial GitHub mungkin kedaluwarsa. Jalankan sekali:" -ForegroundColor Yellow
+    Write-Host '  & "D:\Aplication\Git\ucrt64\bin\git-credential-manager.exe" github login' -ForegroundColor Gray
+    exit 1
 }
