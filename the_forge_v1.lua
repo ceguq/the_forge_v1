@@ -2516,6 +2516,13 @@ local raid = {
 	landDist = 6,
 	tick = 1 / 30,
 
+	-- Auto retry setelah mati atau setelah menang wave terakhir.
+	retryWait = 10,      -- detik jeda sebelum menekan Retry
+	retryTryAt = 0,      -- kapan Retry dicoba
+	retryDeadline = 0,   -- batas menunggu respons Retry
+	retryPending = false,
+	retryPhase = "idle", -- idle | voting | done
+
 	running = false,
 	token = 0,
 	wave = 0,
@@ -2534,6 +2541,133 @@ local function raidClearHover()
 	if raid.alignOri then pcall(function() raid.alignOri:Destroy() end) end
 	if raid.attach then pcall(function() raid.attach:Destroy() end) end
 	raid.alignPos, raid.alignOri, raid.attach = nil, nil, nil
+end
+
+-- ---------- AUTO RETRY RAID ----------
+-- Alur yang diminta:
+--   1. Karakter mati ATAU raid menang sampai wave terakhir.
+--   2. Tunggu 10 detik (tombol Retry biasanya muncul setelah jeda ini).
+--   3. Panggil RaidService.RF.Vote("Retry").
+--   4. Bila tidak ada respons / masih di layar mati, Retry dianggap gagal
+--      (kemungkinan tiket habis) -> keluar lewat GoToIsland().
+--
+-- Remote dicari berdasarkan nama, bukan path tetap, karena Knit membuat
+-- ulang folder Service.
+local function raidRemote(name)
+	local shared = RS:FindFirstChild("Shared")
+	local packages = shared and shared:FindFirstChild("Packages")
+	local knit = packages and packages:FindFirstChild("Knit")
+	local services = knit and knit:FindFirstChild("Services")
+	local raidService = services and services:FindFirstChild("RaidService")
+	local rf = raidService and raidService:FindFirstChild("RF")
+	return rf and rf:FindFirstChild(name) or nil
+end
+
+-- Apakah ada tombol Retry / Play Again yang terlihat di layar?
+local function raidRetryButtonVisible()
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	if not pg then return false end
+	for _, obj in ipairs(pg:GetDescendants()) do
+		if obj:IsA("TextButton") and obj.Visible then
+			local t = string.lower(obj.Text)
+			if string.find(t, "retry", 1, true)
+				or string.find(t, "play again", 1, true) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+-- Mulai hitungan retry. Dipanggil saat mati atau selesai wave terakhir.
+local function raidBeginRetry(reason)
+	if not cfg.raidRetry then
+		raid.retryPhase = "off"
+		return
+	end
+	raid.retryPhase = "voting"
+	raid.retryTryAt = os.clock() + raid.retryWait
+	raid.retryDeadline = 0
+	setStatus(string.format("Raid %s, retry dalam %.0fs", reason, raid.retryWait))
+	logForge(string.format("Raid %s, retry dalam %.0fs", reason, raid.retryWait))
+end
+
+-- Dipanggil tiap tick saat retryPhase == "voting".
+-- Mengembalikan "waiting" | "retried" | "exhausted".
+local function raidStepRetry()
+	if raid.retryPhase ~= "voting" then return "idle" end
+
+	local now = os.clock()
+
+	-- Fase tunggu 10 detik.
+	if raid.retryDeadline == 0 then
+		local left = raid.retryTryAt - now
+		if left > 0 then
+			setStatus(string.format("Raid retry %.0fs", left))
+			return "waiting"
+		end
+
+		-- Waktunya menekan Retry.
+		local vote = raidRemote("Vote")
+		if vote then
+			pcall(function() vote:InvokeServer("Retry") end)
+			logForge("Raid: RF Vote('Retry') dikirim")
+		else
+			-- Beberapa versi memakai tombol GUI, bukan remote.
+			local btn = nil
+			local pg = LocalPlayer:FindFirstChild("PlayerGui")
+			if pg then
+				for _, obj in ipairs(pg:GetDescendants()) do
+					if obj:IsA("TextButton") and obj.Visible then
+						local t = string.lower(obj.Text)
+						if string.find(t, "retry", 1, true)
+							or string.find(t, "play again", 1, true) then
+							btn = obj
+							break
+						end
+					end
+				end
+			end
+			if btn then
+				pcall(function() btn:Activated() end)
+				logForge("Raid: tombol Retry ditekan")
+			else
+				logForge("Raid: RF Vote dan tombol Retry tidak ditemukan")
+			end
+		end
+
+		raid.retryDeadline = now + 5
+		return "waiting"
+	end
+
+	-- Menunggu respons. Bila layar Retry hilang / karakter hidup lagi,
+	-- berarti retry berhasil.
+	if now > raid.retryDeadline then
+		local char = LocalPlayer and LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local alive = hum and hum.Health > 0
+		if alive and not raidRetryButtonVisible() then
+			raid.retryPhase = "done"
+			logForge("Raid: retry berhasil")
+			return "retried"
+		end
+
+		-- Retry tidak direspons -> anggap tiket habis.
+		raid.retryPhase = "off"
+		local island = raidRemote("GoToIsland")
+		if island then
+			pcall(function() island:InvokeServer() end)
+			logForge("Raid: retry gagal, GoToIsland dikirim (tiket habis)")
+			setStatus("Raid: retry gagal, kembali ke island")
+		else
+			logForge("Raid: retry gagal dan GoToIsland tidak ada")
+			setStatus("Raid: retry gagal, keluar raid")
+		end
+		return "exhausted"
+	end
+
+	setStatus("Raid: menunggu respons retry...")
+	return "waiting"
 end
 
 local function raidSetupHover(root)
@@ -2592,15 +2726,27 @@ local function raidDisableNoclip()
 	end
 end
 
--- Pindai mob raid terdekat. Menolak dummy (MaxHealth >= 1e6) dan
--- objek yang terlalu jauh secara vertikal.
+-- Pindai mob raid terdekat.
+--
+-- PENTING: jangan menolak target berdasarkan MaxHealth.
+-- Versi lama memakai `hum.MaxHealth < 1e6`, sehingga mob wave tinggi yang
+-- HP-nya menembus 1 juta dianggap "dummy" dan TIDAK diserang. Akibatnya
+-- karakter berdiam diri di wave 5+ lalu mati.
+--
+-- Sekarang dummy dikenali dari NAMANYA, bukan dari HP.
+local function raidIsDummy(name)
+	local n = string.lower(name)
+	return string.find(n, "dummy", 1, true) ~= nil
+		or string.find(n, "training", 1, true) ~= nil
+end
+
 local function raidFindMob(rootPos, radius)
 	local best, bestDist = nil, radius
 	for _, obj in ipairs(workspace:GetDescendants()) do
 		if obj:IsA("Model") and obj ~= LocalPlayer.Character then
 			local hum = obj:FindFirstChildOfClass("Humanoid")
 			local part = obj:FindFirstChild("Head") or obj:FindFirstChild("HumanoidRootPart")
-			if hum and part and hum.Health > 0 and hum.MaxHealth < 1e6 then
+			if hum and part and hum.Health > 0 and not raidIsDummy(obj.Name) then
 				local lower = string.lower(obj.Name)
 				local isTarget = false
 				for _, kw in ipairs(RAID_KEYWORDS) do
@@ -2696,6 +2842,10 @@ local function raidStep(token)
 		raidClearHover()
 		raidDisableNoclip()
 		raid.target = nil
+		-- Mulai hitungan retry sekali saja (bukan tiap tick).
+		if raid.retryPhase == "idle" then
+			raidBeginRetry("karakter mati")
+		end
 		return "dead"
 	end
 
@@ -2704,6 +2854,10 @@ local function raidStep(token)
 		raidStopAttack()
 		raidStandby(root, hum)
 		raid.target = nil
+		-- Menang sampai wave terakhir: retry juga, sama seperti mati.
+		if raid.retryPhase == "idle" then
+			raidBeginRetry("selesai wave akhir")
+		end
 		return "done"
 	end
 
@@ -2791,6 +2945,20 @@ local function raidStep(token)
 		return "chase"
 	end
 
+	-- Tidak ada mob.
+	--
+	-- Bila wave masih 0, ini BARU MULAI: jangan anggap "wave clear".
+	-- Cukup standby dan terus pindai sampai mob pertama muncul.
+	-- Bug lama: wave 0 langsung dianggap clear sehingga langsung masuk jeda
+	-- dan menaikkan wave tanpa pernah membunuh mob.
+	if raid.wave == 0 then
+		raidStopAttack()
+		raid.target = nil
+		raidStandby(root, hum)
+		setStatus("Raid: menunggu mob muncul...")
+		return "waitmob"
+	end
+
 	-- Tidak ada mob: wave selesai. Jeda 3 detik SELALU dimulai di sini,
 	-- tidak menunggu karakter menyentuh tanah.
 	--
@@ -2847,6 +3015,9 @@ function raidStart()
 	raid.attacking = false
 	raid.gapUntil = 0
 	raid.lastSearchAt = 0
+	raid.retryPhase = "idle"
+	raid.retryTryAt = 0
+	raid.retryDeadline = 0
 
 	setPhase("RAID_MULAI")
 	logForge("Raid dimulai")
@@ -2859,29 +3030,67 @@ function raidStart()
 	task.spawn(function()
 		local lastLogged = nil
 		while raid.running and raid.token == myToken and gui.Parent do
-			local ok, state = pcall(raidStep, myToken)
-			if not ok then
-				logForge("Raid error: " .. tostring(state))
-			elseif state == "dead" then
-				setStatus("Raid: karakter mati, standby")
-				-- Catat sekali saja, bukan tiap tick (loop berjalan 30x/dtk).
-				if lastLogged ~= "dead" then
-					logForge("Raid: karakter mati, kembali standby")
+			-- Retry berjalan lebih dulu: saat mati atau selesai wave,
+			-- raidStep akan terus mengembalikan "dead"/"done", dan kita
+			-- tidak ingin terus memicu beginRetry.
+			if raid.retryPhase == "voting" then
+				local okR, res = pcall(raidStepRetry)
+				if not okR then
+					logForge("Raid retry error: " .. tostring(res))
+				elseif res == "retried" then
+					-- Retry berhasil: mulai siklus raid baru dari wave 0.
+					raid.wave = 0
+					raid.target = nil
+					raid.attacking = false
+					raid.gapUntil = 0
+					raid.lastSearchAt = 0
+					raid.retryPhase = "idle"
+					setPhase("RAID_MULAI")
+					logForge("Raid: siklus baru setelah retry")
+				elseif res == "exhausted" then
+					raid.running = false
+					logForge("Raid: berhenti, retry gagal")
+					setStatus("Raid berhenti: tiket habis / keluar")
+					break
 				end
-			elseif state == "done" then
-				setStatus(string.format("Raid selesai %d wave", raid.maxWave))
-				logForge(string.format("Raid selesai %d wave", raid.maxWave))
-				raid.running = false
-				break
+				task.wait(raid.tick)
+			else
+				local ok, state = pcall(raidStep, myToken)
+				if not ok then
+					logForge("Raid error: " .. tostring(state))
+				elseif state == "dead" then
+					setStatus("Raid: karakter mati, standby")
+					if lastLogged ~= "dead" then
+						logForge("Raid: karakter mati, kembali standby")
+					end
+				elseif state == "done" then
+					setStatus(string.format("Raid selesai %d wave", raid.maxWave))
+					if lastLogged ~= "done" then
+						logForge(string.format("Raid selesai %d wave", raid.maxWave))
+					end
+					-- Jangan break: biarkan retry berjalan.
+				end
+				lastLogged = state
+
+				-- Retry dimatikan pengguna: berhenti seperti biasa.
+				if state == "done" and not cfg.raidRetry then
+					raid.running = false
+					break
+				end
+				if state == "dead" and not cfg.raidRetry then
+					raid.running = false
+					break
+				end
+
+				task.wait(raid.tick)
 			end
-			lastLogged = state
-			task.wait(raid.tick)
 		end
 
 		raidClearHover()
 		raidDisableNoclip()
 		raid.target = nil
 		raid.attacking = false
+		raid.retryPhase = "idle"
 	end)
 end
 
