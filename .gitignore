@@ -1,0 +1,6 @@
+# File yang tidak perlu masuk repo
+test_serangan/
+the_forge_v1/the_forge_v1.lua
+test_rejoin_ui.lua
+*.png
+the-forge-auto-play-prd.md
