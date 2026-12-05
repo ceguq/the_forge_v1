@@ -2048,12 +2048,20 @@ function weapon.fireToolActivated(tool)
 	local name = tool and tool.Name or "Weapon"
 	local ok = pcall(function()
 		if remote:IsA("RemoteFunction") then
-			remote:InvokeServer(name, nil)
+			local sent, ret = pcall(function() return remote:InvokeServer(name, nil) end)
+			if not sent then
+				warn("[FORGE] ToolActivated InvokeServer error: " .. tostring(ret))
+			end
 		else
 			remote:FireServer(name, nil)
 		end
 	end)
 	return ok
+end
+
+-- Dipakai sekali untuk memberi tahu apakah remote serangan ditemukan.
+function weapon.hasToolActivated()
+	return findToolActivated() ~= nil
 end
 
 function weapon.swing()
@@ -3739,6 +3747,16 @@ function raidStart()
 
 	setPhase("RAID_MULAI")
 	logForge("Raid dimulai")
+
+	-- Diagnostik: apakah remote serangan ditemukan? Kalau baris ini
+	-- "TIDAK ADA", karakter akan melayang menghampiri mob tetapi tidak
+	-- pernah melukainya.
+	task.spawn(function()
+		task.wait(2)
+		local has = weapon.hasToolActivated and weapon.hasToolActivated()
+		logForge(has and "Diagnosa: remote ToolActivated DITEMUKAN"
+			or "Diagnosa: remote ToolActivated TIDAK ADA")
+	end)
 
 	-- Simpan mode + antrekan script agar setelah pindah place
 	-- (raid/guild/pulau) UI dan mesin muncul lagi sendiri.
