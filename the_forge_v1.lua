@@ -3667,30 +3667,42 @@ local function raidStep(token)
 		-- Mob pertama berarti wave 1 dimulai.
 		if not raid.hadMobs then
 			raid.hadMobs = true
+			raid.mobsSeenThisWave = true
 			if raid.wave == 0 then
 				raid.wave = 1
-				logForge("Raid wave 1 dimulai")
 			end
+			logForge(string.format("Raid wave %d dimulai", raid.wave))
 		end
 	elseif raid.hadMobs and raid.gapUntil == 0 then
-		-- Mob habis padahal sebelumnya ada: wave selesai.
+		-- Mob habis padahal sebelumnya ada: wave ini benar-benar selesai.
 		raid.hadMobs = false
+		logForge(string.format("Raid wave %d selesai (mob habis)", raid.wave))
+
+		-- SELESAI hanya di sini: wave terakhir harus benar-benar sudah
+		-- membunuh mob-nya.
+		--
+		-- BUG yang pernah terjadi: pengecekan `wave >= maxWave` diletakkan
+		-- SEBELUM cabang ini. Begitu wave 10 dimulai, mob-nya belum spawn,
+		-- dan kode langsung menganggap raid selesai pada detik yang sama.
+		-- Akibatnya mob terakhir tidak pernah diserang dan vote retry
+		-- ditolak server karena raid belum berakhir.
+		if raid.wave >= raid.maxWave then
+			raidStopAttack()
+			raidStandby(root, hum)
+			raid.target = nil
+			if raid.retryPhase == "idle" then
+				raidBeginRetry("selesai wave akhir")
+			end
+			return "done"
+		end
+
 		raid.gapUntil = os.clock() + raid.waveGap
 		raidStopAttack()
 		raid.target = nil
-		logForge(string.format("Raid wave %d selesai (mob habis)", raid.wave))
 	end
 
-	-- Wave sudah mencapai batas: selesai.
-	if raid.wave >= raid.maxWave then
-		raidStopAttack()
-		raidStandby(root, hum)
-		raid.target = nil
-		if raid.retryPhase == "idle" then
-			raidBeginRetry("selesai wave akhir")
-		end
-		return "done"
-	end
+	-- Catatan: TIDAK ada pengecekan `wave >= maxWave` di luar cabang di
+	-- atas. Wave baru dianggap selesai setelah mob-nya terbunuh.
 
 	-- Jeda antar wave: standby DI TANAH selama raid.waveGap detik.
 	-- Setelah jeda habis, wave naik satu dan pemindaian dimulai lagi.
@@ -3702,8 +3714,9 @@ local function raidStep(token)
 		if left <= 0 then
 			raid.gapUntil = 0
 			raid.wave = raid.wave + 1
-			raid.waveCounted = false
-			logForge(string.format("Raid wave %d dimulai", raid.wave))
+			-- Log "wave N dimulai" ditulis saat mob pertama wave itu
+			-- terlihat, bukan di sini. Supaya tidak dobel dan supaya
+			-- terlihat kapan mob benar-benar muncul.
 			return "scan"
 		end
 		setStatus(string.format("Raid standby %.1fs (wave %d/%d)",
