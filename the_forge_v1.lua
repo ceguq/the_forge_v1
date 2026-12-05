@@ -2739,8 +2739,8 @@ local raid = {
 	retryPhase = "idle", -- idle | voting | done
 	retryCooldownAt = 0,
 	retryWindowEnd = 0,
-	retryLastTryAt = 0,
-
+	retryClicked = false,
+	retrySentAt = 0,
 	running = false,
 	token = 0,
 	wave = 0,
@@ -2936,8 +2936,8 @@ local function raidBeginRetry(reason)
 	raid.retryTryAt = os.clock() + (tonumber(cfg.retryDelay) or 10)
 	raid.retryDeadline = 0
 	raid.retryWindowEnd = 0
-	raid.retryLastTryAt = 0
-	retrySignals.restarted = false
+	raid.retryClicked = false
+	raid.retrySentAt = 0
 
 	pcall(raidHookRetrySignals)
 	setStatus(string.format("Raid %s, entry ulang dalam %.0fs",
@@ -2961,50 +2961,75 @@ local function raidStepRetry()
 	end
 
 	-- Fase tunggu sebelum entry ulang.
-	--
-	-- Penting: jeda adalah WAKTU MINIMUM, bukan satu-satunya kesempatan.
-	-- BUG yang pernah terjadi: tombol Retry dicoba SEKALI tepat saat jeda
-	-- habis. Kalau layar hadiah belum muncul pada detik itu, kode langsung
-	-- menyerah dan pindah ke GoToIsland. Sekarang setelah jeda, tombol
-	-- dicoba berulang tiap 1 detik sampai berhasil atau batas waktu.
 	if now < raid.retryTryAt then
 		setStatus(string.format("Raid entry ulang %.0fs", raid.retryTryAt - now))
 		return "waiting"
 	end
 
-	-- Batas total percobaan entry setelah jeda habis.
-	if raid.retryWindowEnd == 0 then
-		raid.retryWindowEnd = now + (tonumber(cfg.retryWindow) or 12)
-	end
-
-	-- Coba tekan Retry, tapi tidak lebih sering dari 1x/detik.
-	if now - (raid.retryLastTryAt or 0) >= 1 then
-		raid.retryLastTryAt = now
-
+	-- Entry ulang: KLIK SEKALI saja.
+	--
+	-- Log pemain: satu klik Retry -> satu Vote("Retry") -> RaidRestarted
+	-- sekitar 3 detik kemudian. Menekan berulang tiap detik tidak perlu dan
+	-- bisa mengirim vote berkali-kali ke server.
+	--
+	-- Jadi: klik sekali, lalu hanya menunggu. Bila layar hadiah belum
+	-- muncul saat jeda habis, tunggu sampai tombolnya ada (maksimal
+	-- cfg.retryWindow), tanpa mengklik apa pun.
+	if not raid.retryClicked then
 		local btn = raidFindRewardsButton("Retry")
-		if btn and raidClickButton(btn) then
-			logForge("Raid: tombol Retry diklik (entry ulang)")
+		if btn then
+			if raidClickButton(btn) then
+				raid.retryClicked = true
+				raid.retrySentAt = now
+				logForge("Raid: tombol Retry diklik (entry ulang)")
+			end
 		else
 			local vote = raidRemote("Vote")
 			if vote then
 				pcall(function() vote:InvokeServer("Retry") end)
+				raid.retryClicked = true
+				raid.retrySentAt = now
 				logForge("Raid: Vote('Retry') dikirim (entry ulang)")
 			else
 				setStatus("Raid: menunggu tombol Retry muncul...")
 			end
 		end
+
+		-- Batas menunggu tombol muncul sebelum menyerah.
+		if not raid.retryClicked then
+			if raid.retryWindowEnd == 0 then
+				raid.retryWindowEnd = now + (tonumber(cfg.retryWindow) or 12)
+			elseif now > raid.retryWindowEnd then
+				raid.retryPhase = "off"
+				local islandBtn = raidFindRewardsButton("GoToIsland")
+				if islandBtn then
+					raidClickButton(islandBtn)
+					logForge("Raid: tombol Retry tak muncul, GoToIsland diklik")
+				else
+					local island = raidRemote("GoToIsland")
+					if island then
+						pcall(function() island:InvokeServer() end)
+						logForge("Raid: tombol Retry tak muncul, GoToIsland dikirim")
+					end
+				end
+				setStatus("Raid: entry gagal, kembali ke island")
+				return "exhausted"
+			end
+			setStatus(string.format("Raid: menunggu tombol Retry (sisa %.0fs)",
+				(raid.retryWindowEnd or now) - now))
+			return "waiting"
+		end
 	end
 
-	-- Beri waktu server membalas RaidRestarted.
-	-- Selama window berjalan, terus mencoba. Jangan menyerah di percobaan
-	-- pertama.
-	if now < raid.retryWindowEnd then
-		setStatus(string.format("Raid entry ulang (sisa %.0fs)",
-			raid.retryWindowEnd - now))
+	-- Sudah diklik: tunggu RaidRestarted, tanpa klik ulang.
+	-- Bila server tidak membalas dalam 12 detik, anggap gagal.
+	local sentAt = raid.retrySentAt or now
+	if now - sentAt < (tonumber(cfg.retryWindow) or 12) then
+		setStatus(string.format("Raid: menunggu konfirmasi (%.0fs)",
+			sentAt + (tonumber(cfg.retryWindow) or 12) - now))
 		return "waiting"
 	end
 
-	-- Window habis.
 	do
 		local char = LocalPlayer and LocalPlayer.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
