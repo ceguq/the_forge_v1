@@ -340,6 +340,34 @@ function persist.logBoot()
 	pcall(w, "forge_boot.log", table.concat(lines, "\n"))
 end
 
+-- Tulis satu baris ke forge_debug.log.
+--
+-- Kenapa perlu: print() dari Madium tidak masuk ke file log Roblox,
+-- sehingga kejadian di dalam game sulit diperiksa. File ini bisa dibaca
+-- langsung dari folder Workspace executor.
+function persist.debug(msg)
+	if not persist.available() then return end
+	local w = genv.writefile or _G.writefile
+	local r = genv.readfile or _G.readfile
+	local f = genv.isfile or _G.isfile
+
+	local body = ""
+	if type(f) == "function" then
+		local ok, exists = pcall(f, "forge_debug.log")
+		if ok and exists then
+			local okr, prev = pcall(r, "forge_debug.log")
+			if okr and type(prev) == "string" then body = prev end
+		end
+	end
+
+	local lines = {}
+	for line in string.gmatch(body, "[^\n]+") do lines[#lines + 1] = line end
+	while #lines >= 120 do table.remove(lines, 1) end
+
+	lines[#lines + 1] = string.format("%s  %s", os.date("%H:%M:%S"), tostring(msg))
+	pcall(w, "forge_debug.log", table.concat(lines, "\n"))
+end
+
 -- ===== ACTIONS (key = nama toggle / slider / pilihan) =====
 local ACTIONS = {
 	-- Combat
@@ -1537,6 +1565,9 @@ logForge = function(msg)
 	local line = os.date("%H:%M:%S", os.time()) .. "  " .. msg
 	print("[FORGE] " .. line)
 	if setLogText then setLogText(line) end
+	-- Salin ke file agar bisa diperiksa meski print() tidak masuk log
+	-- Roblox (Madium tidak meneruskannya ke file).
+	pcall(persist.debug, msg)
 end
 
 local function setPhase(p)
