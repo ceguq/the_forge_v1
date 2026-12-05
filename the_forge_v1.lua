@@ -607,8 +607,10 @@ local function brandMark(parent, s)
 end
 
 -- ===== SHELL JENDELA =====
-local WIN_W, WIN_H = 640, 420
-local SIDE_W, RAIL_W = 156, 52
+-- Lebih sempit dan lebih tinggi: panel menempel kiri, memanjang ke bawah
+-- agar isi halaman (Combat/Setting) muat tanpa banyak menggulir.
+local WIN_W, WIN_H = 480, 640
+local SIDE_W, RAIL_W = 132, 48
 
 local gui = new("ScreenGui", {
 	Name = "OrvixUI", DisplayOrder = 999999, ResetOnSpawn = false,
@@ -634,15 +636,17 @@ local function viewport()
 end
 local vp = viewport()
 
--- Ukuran dibatasi viewport supaya tidak keluar layar di HP
+-- Ukuran dibatasi viewport supaya tidak keluar layar di HP.
+-- Panel dibuat setinggi mungkin (dikurangi margin kecil), lalu ditempel
+-- ke kiri agar terasa memanjang ke bawah.
 local winW = math.min(WIN_W, vp.X - 24)
-local winH = math.min(WIN_H, vp.Y - 24)
+local winH = math.min(WIN_H, vp.Y - 16)
 
 local win = new("Frame", {
 	Name = "Window", Parent = gui, BackgroundColor3 = C.bg, ClipsDescendants = true,
 	Size = UDim2.fromOffset(winW, winH),
 	-- Tempel di sisi kiri layar, bukan tengah.
-	Position = UDim2.fromOffset(12, math.floor((vp.Y - winH) / 2)),
+	Position = UDim2.fromOffset(12, 8),
 })
 corner(win, 12)
 stroke(win, C.line, 1)
@@ -793,8 +797,8 @@ do
 		function() startSize = win.AbsoluteSize end,
 		function(d)
 			win.Size = UDim2.fromOffset(
-				math.clamp(startSize.X + d.X, 320, 960),
-				math.clamp(startSize.Y + d.Y, 240, 700)
+				math.clamp(startSize.X + d.X, 280, 960),
+				math.clamp(startSize.Y + d.Y, 240, 900)
 			)
 		end
 	)
@@ -821,7 +825,7 @@ do
 		function() startSize = win.AbsoluteSize end,
 		function(d)
 			win.Size = UDim2.fromOffset(
-				math.clamp(startSize.X + d.X, 320, 960),
+				math.clamp(startSize.X + d.X, 280, 960),
 				win.AbsoluteSize.Y
 			)
 		end
