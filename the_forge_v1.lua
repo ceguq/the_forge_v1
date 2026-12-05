@@ -607,9 +607,11 @@ local function brandMark(parent, s)
 end
 
 -- ===== SHELL JENDELA =====
--- Lebih sempit dan lebih tinggi: panel menempel kiri, memanjang ke bawah
--- agar isi halaman (Combat/Setting) muat tanpa banyak menggulir.
-local WIN_W, WIN_H = 480, 600
+-- Panel dibuat seperti di game: hampir selebar layar, memanjang hampir
+-- penuh ke bawah, ditempel di kiri. Ukuran mengikuti viewport sehingga
+-- di HP (portrait) panel mengisi layar, di PC tetap dibatasi agar tidak
+-- terlalu lebar.
+local WIN_W, WIN_MAX_H = 520, 900
 local SIDE_W, RAIL_W = 132, 48
 
 local gui = new("ScreenGui", {
@@ -636,19 +638,25 @@ local function viewport()
 end
 local vp = viewport()
 
--- Ukuran dibatasi viewport supaya tidak keluar layar di HP.
--- TOP_GAP memberi ruang untuk topbar Roblox (ikon chat, menu, dll)
--- supaya panel tidak menutupinya. GUI memakai IgnoreGuiInset = true,
--- jadi topbar tidak terhitung otomatis.
+-- Ukuran mengikuti viewport.
+-- TOP_GAP memberi ruang untuk topbar Roblox (ikon chat, menu, dll).
+-- BOTTOM_GAP memberi jarak kecil dari tepi bawah layar.
 local TOP_GAP = 44
-local winW = math.min(WIN_W, vp.X - 24)
-local winH = math.min(WIN_H, vp.Y - TOP_GAP - 8)
+local BOTTOM_GAP = 10
+local EDGE = 8
+
+-- Lebar: penuh layar dikurangi margin kiri-kanan, dibatasi WIN_W.
+local winW = math.min(WIN_W, vp.X - EDGE * 2)
+
+-- Tinggi: penuh layar dikurangi topbar dan margin bawah, dibatasi
+-- WIN_MAX_H. Di layar pendek (HP portrait) panel memakai sisa ruang.
+local winH = math.min(WIN_MAX_H, vp.Y - TOP_GAP - BOTTOM_GAP)
 
 local win = new("Frame", {
 	Name = "Window", Parent = gui, BackgroundColor3 = C.bg, ClipsDescendants = true,
 	Size = UDim2.fromOffset(winW, winH),
 	-- Tempel di sisi kiri layar, di bawah topbar.
-	Position = UDim2.fromOffset(12, TOP_GAP),
+	Position = UDim2.fromOffset(EDGE, TOP_GAP),
 })
 corner(win, 12)
 stroke(win, C.line, 1)
