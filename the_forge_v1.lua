@@ -201,6 +201,7 @@ local setStateText = function() end
 local setKillText = function() end
 local setLogText = function() end
 local asuraToggleRef
+local raidToggleRef
 local setStatus = function() end
 local logForge = function() end
 local setPage = function() end
@@ -1345,7 +1346,7 @@ selectRow(bAsura, "Difficulty", TIERS, cfg.tier)
 
 -- Raid: UI saja. Logika belum dipasang (tombol tidak memanggil mesin).
 local bRaid = cardBox(pCombat, "Raid")
-toggleRow(bRaid, "Raid", "Combat", cfg.raid)
+raidToggleRef = toggleRow(bRaid, "Raid", "Combat", cfg.raid)
 selectRow(bRaid, "Raid Tier", RAID_TIERS, cfg.raidTier)
 toggleRow(bRaid, "Auto Retry", "Combat", cfg.raidRetry)
 -- Jeda sebelum entry ulang (detik). Dipakai setelah mati maupun setelah
@@ -3911,10 +3912,20 @@ task.spawn(function()
 	if st2.mode == "raid" then
 		if raid.running then return end
 		logForge("Rejoin: melanjutkan mode Raid")
-		if raidStart then pcall(raidStart) end
+		-- Set(true) memanggil raidStart lewat ACTIONS. Guard di raidStart
+		-- mencegah dobel, jadi cukup satu pintu.
+		if raidToggleRef then
+			raidToggleRef.Set(true)
+		elseif raidStart then
+			pcall(raidStart)
+		end
 	elseif st2.mode == "asura" then
 		if RUNNING then return end
 		logForge("Rejoin: melanjutkan mode Asura")
-		if arenaStart then pcall(arenaStart) end
+		if asuraToggleRef then
+			asuraToggleRef.Set(true)
+		elseif arenaStart then
+			pcall(arenaStart)
+		end
 	end
 end)
