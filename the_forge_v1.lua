@@ -3330,7 +3330,25 @@ local function raidStep(token)
 	local char = LocalPlayer and LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local root = char and char:FindFirstChild("HumanoidRootPart")
-	if not (hum and root) then return "nochar" end
+
+	-- Karakter HILANG (mati di raid menghancurkan Character) harus
+	-- diperlakukan sebagai MATI, bukan "nochar".
+	--
+	-- BUG yang pernah terjadi: baris `if not (hum and root) then return
+	-- "nochar" end` berada SEBELUM pengecekan kematian. Saat karakter mati
+	-- di raid, Character dihapus, fungsi langsung kembali "nochar" dan
+	-- retry tidak pernah terpicu. Itulah sebabnya Auto Retry menyala tapi
+	-- tidak melakukan apa pun.
+	if not char or not hum or not root then
+		raidStopAttack()
+		raidClearHover()
+		raidDisableNoclip()
+		raid.target = nil
+		if raid.retryPhase == "idle" and os.clock() >= (raid.retryCooldownAt or 0) then
+			raidBeginRetry("karakter hilang/mati")
+		end
+		return "dead"
+	end
 
 	-- Karakter mati: berhenti menyerang & melayang, kembali standby.
 	if hum.Health <= 0 then
