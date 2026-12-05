@@ -174,6 +174,9 @@ local cfg = {
 	autoResume = true,
 	-- Place ID arena raid (dari log Roblox).
 	raidPlaceId = "84980181568016",
+	-- Antrekan ulang script setiap teleport (queue_on_teleport).
+	-- Bila OFF, kamu harus menjalankan script manual setelah pindah place.
+	rejoinOnTeleport = true,
 	autoSwing = true,
 	swingDelay = 0.35,
 	-- Raid: hanya UI untuk sekarang, belum ada logika.
@@ -256,6 +259,7 @@ function persist.save(mode)
 		"raidTier=" .. tostring(cfg.raidTier or 1),
 		"raidRetry=" .. tostring(cfg.raidRetry and "true" or "false"),
 		"retryDelay=" .. tostring(cfg.retryDelay or 10),
+		"rejoinOnTeleport=" .. tostring(cfg.rejoinOnTeleport and "true" or "false"),
 		"height=" .. tostring(cfg.glideHeight or 10),
 		"speed=" .. tostring(cfg.glideSpeed or 35),
 		"scan=" .. tostring(cfg.scanRadius or 200),
@@ -292,6 +296,12 @@ end
 -- memasang antrean lagi -> rekursi tak terbatas -> server memutus
 -- koneksi (Error Code 256).
 function persist.queueRejoin(force)
+	-- Tombol ON/OFF di Setting. Bila dimatikan, script TIDAK diantrekan
+	-- untuk dijalankan ulang setelah teleport.
+	if not cfg.rejoinOnTeleport then
+		return false
+	end
+
 	if persist.url == "" then
 		return false
 	end
@@ -412,6 +422,26 @@ local ACTIONS = {
 	["Raid Tier"]           = function(value, index) cfg.raidTier = index or 1 end,
 	["Auto Retry"]          = function(on) cfg.raidRetry = on end,
 	["Jeda Retry"]          = function(value) cfg.retryDelay = value end,
+	["Auto Load saat Teleport"] = function(on)
+		cfg.rejoinOnTeleport = on
+		if on then
+			-- Langsung pasang antrean saat dinyalakan, supaya berlaku
+			-- untuk perpindahan berikutnya tanpa menunggu Start.
+			pcall(persist.queueRejoin, true)
+			logForge("Rejoin: auto load saat teleport ON")
+		else
+			logForge("Rejoin: auto load saat teleport OFF")
+		end
+		-- Simpan preferensi agar bertahan setelah pindah place.
+		-- Pakai mode terakhir bila ada, supaya tidak menghapus state.
+		if persist.available and persist.available() then
+			local st = persist.read()
+			local mode = (st and st.mode) or "off"
+			if mode ~= "off" then
+				pcall(persist.save, mode)
+			end
+		end
+	end,
 }
 
 -- ===== LOGO ORVIX =====
@@ -986,6 +1016,7 @@ local function toggleRow(page, name, group, default)
 	hover(btn, row, C.card, C.hover)
 
 	local state = false
+	local initializing = true
 	local function set(on)
 		if state == on then return end
 		state = on
@@ -998,6 +1029,11 @@ local function toggleRow(page, name, group, default)
 			counts[group] = (counts[group] or 0) + (on and 1 or -1)
 			refreshBadge(group)
 		end
+		-- Saat UI dibangun, set(default) hanya menampilkan posisi.
+		-- Jangan panggil ACTION: lewat task.spawn nilainya bisa mendarat
+		-- belakangan dan menimpa pilihan pengguna.
+		if initializing then return end
+
 		local fn = ACTIONS[name]
 		if fn then
 			task.spawn(function()
@@ -1008,6 +1044,7 @@ local function toggleRow(page, name, group, default)
 	end
 	track(btn.MouseButton1Click:Connect(function() set(not state) end))
 	if default then set(true) end
+	initializing = false
 	return {Set = set, Get = function() return state end}
 end
 
@@ -1375,6 +1412,7 @@ infoRow(pSetting, "Tombol tampil/sembunyi", "RightShift")
 
 -- Rejoin & state: status + tombol uji.
 local bRejoin = cardBox(pSetting, "Rejoin")
+toggleRow(bRejoin, "Auto Load saat Teleport", "Setting", cfg.rejoinOnTeleport)
 local setRejoinUrl = infoRow(bRejoin, "URL script", "(belum diisi)")
 local setRejoinMode = infoRow(bRejoin, "Mode tersimpan", "-")
 infoRow(bRejoin, "State file", "forge_state.json")
@@ -4038,6 +4076,7 @@ local function persistRestoreSettings(st)
 	if tonumber(st.scan) then cfg.scanRadius = tonumber(st.scan) end
 	if st.raidRetry == "true" then cfg.raidRetry = true end
 	if tonumber(st.retryDelay) then cfg.retryDelay = tonumber(st.retryDelay) end
+	if st.rejoinOnTeleport == "false" then cfg.rejoinOnTeleport = false end
 end
 
 task.spawn(function()
