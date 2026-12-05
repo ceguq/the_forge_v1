@@ -2703,20 +2703,85 @@ local function raidRemote(name)
 	return rf and rf:FindFirstChild(name) or nil
 end
 
--- Apakah ada tombol Retry / Play Again yang terlihat di layar?
-local function raidRetryButtonVisible()
+-- ------------------------------------------------------------
+-- CARI TOMBOL GUI RAID
+-- ------------------------------------------------------------
+-- Jalur ini TERVERIFIKASI dari log pemain:
+--   PlayerGui > RaidRewards > Mainframe > Frame > Retry
+--   PlayerGui > RaidRewards > Mainframe > Frame > GoToIsland
+--
+-- Tombol ini adalah elemen GUI nyata, jadi jauh lebih andal daripada
+-- menebak remote RaidService.RF.Vote yang belum terbukti ada.
+--
+-- Pencarian dibatasi ke RaidRewards saja, TIDAK menelusuri seluruh
+-- PlayerGui — PlayerGui The Forge berisi ratusan elemen dan menelusuri
+-- semuanya tiap tick adalah penyebab lag.
+local function raidFindRewardsButton(name)
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	if not pg then return nil end
+
+	local rewards = pg:FindFirstChild("RaidRewards", true)
+	if not rewards then return nil end
+
+	local frame = rewards
+	local mainframe = rewards:FindFirstChild("Mainframe", true)
+	if mainframe then frame = mainframe end
+	local inner = frame:FindFirstChild("Frame", true)
+	if inner then frame = inner end
+
+	local btn = frame:FindFirstChild(name, true)
+	if btn and btn:IsA("GuiButton") then return btn end
+
+	-- Cadangan: telusuri hanya di dalam RaidRewards.
+	for _, obj in ipairs(rewards:GetDescendants()) do
+		if obj:IsA("GuiButton") and obj.Name == name then return obj end
+	end
+	return nil
+end
+
+-- Apakah layar hadiah raid masih tampil? Dasar untuk menentukan berhasil.
+local function raidRewardsVisible()
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
 	if not pg then return false end
-	for _, obj in ipairs(pg:GetDescendants()) do
-		if obj:IsA("TextButton") and obj.Visible then
-			local t = string.lower(obj.Text)
-			if string.find(t, "retry", 1, true)
-				or string.find(t, "play again", 1, true) then
-				return true
+	return pg:FindFirstChild("RaidRewards", true) ~= nil
+end
+
+-- Klik tombol GUI dengan dua cara: sinyal, lalu VIM di tengah tombol.
+-- Tidak memakai mouse OS.
+local function raidClickButton(btn)
+	if not btn then return false end
+
+	-- a) Picu sinyal klik tanpa input mouse sama sekali.
+	if type(getconnections) == "function" then
+		local ok, conns = pcall(getconnections, btn.MouseButton1Click)
+		if ok and type(conns) == "table" and #conns > 0 then
+			for _, c in ipairs(conns) do
+				pcall(function() c.Function() end)
 			end
+			return true
 		end
 	end
-	return false
+
+	-- b) VIM: klik sintetis di tengah tombol.
+	local pos, size = btn.AbsolutePosition, btn.AbsoluteSize
+	if not pos or not size or size.X < 1 then return false end
+	local x = pos.X + size.X * 0.5
+	local y = pos.Y + size.Y * 0.5
+
+	local vim = game:GetService("VirtualInputManager")
+	if not vim then return false end
+	pcall(function()
+		vim:SendMouseMoveEvent(x, y, game)
+		task.wait(0.03)
+		vim:SendMouseButtonEvent(x, y, 0, true, game, 1)
+		task.wait(0.03)
+		vim:SendMouseButtonEvent(x, y, 0, false, game, 1)
+	end)
+	return true
+end
+
+local function raidRetryButtonVisible()
+	return raidFindRewardsButton("Retry") ~= nil
 end
 
 -- Mulai hitungan retry. Dipanggil saat mati atau selesai wave terakhir.
@@ -2748,31 +2813,21 @@ local function raidStepRetry()
 		end
 
 		-- Waktunya menekan Retry.
-		local vote = raidRemote("Vote")
-		if vote then
-			pcall(function() vote:InvokeServer("Retry") end)
-			logForge("Raid: RF Vote('Retry') dikirim")
-		else
-			-- Beberapa versi memakai tombol GUI, bukan remote.
-			local btn = nil
-			local pg = LocalPlayer:FindFirstChild("PlayerGui")
-			if pg then
-				for _, obj in ipairs(pg:GetDescendants()) do
-					if obj:IsA("TextButton") and obj.Visible then
-						local t = string.lower(obj.Text)
-						if string.find(t, "retry", 1, true)
-							or string.find(t, "play again", 1, true) then
-							btn = obj
-							break
-						end
-					end
-				end
+		--
+		-- Urutan: tombol GUI dulu (terverifikasi ada), lalu remote sebagai
+		-- cadangan. Versi lama mendahulukan remote yang belum tentu ada.
+		local btn = raidFindRewardsButton("Retry")
+		if btn then
+			if raidClickButton(btn) then
+				logForge("Raid: tombol Retry diklik")
 			end
-			if btn then
-				pcall(function() btn:Activated() end)
-				logForge("Raid: tombol Retry ditekan")
+		else
+			local vote = raidRemote("Vote")
+			if vote then
+				pcall(function() vote:InvokeServer("Retry") end)
+				logForge("Raid: RF Vote('Retry') dikirim")
 			else
-				logForge("Raid: RF Vote dan tombol Retry tidak ditemukan")
+				logForge("Raid: tombol Retry dan RF Vote tidak ditemukan")
 			end
 		end
 
@@ -2780,28 +2835,36 @@ local function raidStepRetry()
 		return "waiting"
 	end
 
-	-- Menunggu respons. Bila layar Retry hilang / karakter hidup lagi,
-	-- berarti retry berhasil.
+	-- Menunggu respons. Layar RaidRewards hilang berarti retry diterima.
 	if now > raid.retryDeadline then
 		local char = LocalPlayer and LocalPlayer.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local alive = hum and hum.Health > 0
-		if alive and not raidRetryButtonVisible() then
+		if (alive or not raidRewardsVisible()) and not raidRetryButtonVisible() then
 			raid.retryPhase = "done"
 			logForge("Raid: retry berhasil")
 			return "retried"
 		end
 
-		-- Retry tidak direspons -> anggap tiket habis.
+		-- Retry tidak direspons -> anggap tiket habis. Keluar lewat
+		-- tombol GoToIsland di layar hadiah (terverifikasi ada), lalu
+		-- remote sebagai cadangan.
 		raid.retryPhase = "off"
-		local island = raidRemote("GoToIsland")
-		if island then
-			pcall(function() island:InvokeServer() end)
-			logForge("Raid: retry gagal, GoToIsland dikirim (tiket habis)")
+		local islandBtn = raidFindRewardsButton("GoToIsland")
+		if islandBtn then
+			raidClickButton(islandBtn)
+			logForge("Raid: retry gagal, tombol GoToIsland diklik (tiket habis)")
 			setStatus("Raid: retry gagal, kembali ke island")
 		else
-			logForge("Raid: retry gagal dan GoToIsland tidak ada")
-			setStatus("Raid: retry gagal, keluar raid")
+			local island = raidRemote("GoToIsland")
+			if island then
+				pcall(function() island:InvokeServer() end)
+				logForge("Raid: retry gagal, GoToIsland dikirim (tiket habis)")
+				setStatus("Raid: retry gagal, kembali ke island")
+			else
+				logForge("Raid: retry gagal, tombol/remote GoToIsland tidak ada")
+				setStatus("Raid: retry gagal, keluar raid")
+			end
 		end
 		return "exhausted"
 	end
