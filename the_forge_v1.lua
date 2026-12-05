@@ -1976,6 +1976,86 @@ local function weaponRemotes(tool)
 	return list
 end
 
+-- ------------------------------------------------------------
+-- REMOTE SERANGAN: ToolActivated
+-- ------------------------------------------------------------
+-- Log scan pemain membuktikan remote serangan yang sebenarnya:
+--
+--   OUT ToolActivated [RemoteFunction] x8  "Weapon", <nil>
+--
+-- Remote ini BUKAN di dalam Tool (Tool hanya berisi Script), jadi
+-- weaponRemotes() selalu kosong dan serangan tidak pernah terkirim.
+-- Sekarang ToolActivated dicari di tempat yang mungkin, lalu dipanggil
+-- langsung dengan argumen yang sama seperti klik manual.
+--
+-- Pencarian dicache: hanya sekali per Tool, tidak tiap ayunan.
+local toolActivatedRemote = nil
+-- Mulai dari -999, bukan 0: os.clock() dimulai dari angka kecil, sehingga
+-- nilai 0 membuat pencarian PERTAMA dianggap "baru saja dicari" dan
+-- langsung dilewati tanpa mencari.
+local toolActivatedSearchedAt = -999
+
+local function findToolActivated()
+	-- PENTING: jangan memakai RS di sini. Variabel RS dideklarasikan jauh
+	-- setelah fungsi ini (dekat mesin portal), sehingga di sini nilainya
+	-- masih nil dan pencarian selalu gagal. Ambil service langsung.
+	local replicated = game:GetService("ReplicatedStorage")
+
+	-- Kalau sudah ketemu, pakai terus selama masih valid.
+	if toolActivatedRemote and toolActivatedRemote.Parent then
+		return toolActivatedRemote
+	end
+	-- Hasil "tidak ketemu" TIDAK boleh di-cache selamanya: remote bisa
+	-- dibuat belakangan (setelah teleport / masuk raid). Cari ulang
+	-- maksimal sekali tiap 3 detik.
+	local now = os.clock()
+	if now - (toolActivatedSearchedAt or 0) < 3 then
+		return toolActivatedRemote
+	end
+	toolActivatedSearchedAt = now
+
+	local roots = { replicated, workspace }
+	local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+	if pg then roots[#roots + 1] = pg end
+
+	for _, root in ipairs(roots) do
+		pcall(function()
+			local direct = root:FindFirstChild("ToolActivated", true)
+			if direct and direct:IsA("RemoteFunction") then
+				toolActivatedRemote = direct
+			end
+		end)
+		if toolActivatedRemote then break end
+
+		pcall(function()
+			for _, obj in ipairs(root:GetDescendants()) do
+				if obj.Name == "ToolActivated"
+					and (obj:IsA("RemoteFunction") or obj:IsA("RemoteEvent")) then
+					toolActivatedRemote = obj
+					break
+				end
+			end
+		end)
+		if toolActivatedRemote then break end
+	end
+	return toolActivatedRemote
+end
+
+-- Panggil remote serangan. Tool adalah nama Tool yang dipegang.
+function weapon.fireToolActivated(tool)
+	local remote = findToolActivated()
+	if not remote then return false end
+	local name = tool and tool.Name or "Weapon"
+	local ok = pcall(function()
+		if remote:IsA("RemoteFunction") then
+			remote:InvokeServer(name, nil)
+		else
+			remote:FireServer(name, nil)
+		end
+	end)
+	return ok
+end
+
 function weapon.swing()
 	local tool = weapon.held()
 
@@ -2941,7 +3021,6 @@ local function raidHookRetrySignals()
 		end)
 		return ok
 	end
-
 	-- Cari berdasarkan nama di SELURUH tempat yang mungkin, bukan hanya
 	-- ReplicatedStorage/workspace/Player. Remote bisa berada di dalam
 	-- PlayerGui, Backpack, atau folder lain.
@@ -3001,11 +3080,26 @@ local function raidStepRetry()
 
 	local now = os.clock()
 
-	-- Sukses terdeteksi lewat RaidRestarted dari server.
-	if retrySignals.restarted then
-		raid.retryPhase = "done"
-		logForge("Raid: entry ulang berhasil (RaidRestarted diterima)")
-		return "retried"
+	-- Sukses retry TIDAK boleh disimpulkan dari RaidRestarted saja.
+	--
+	-- Bukti dari game: layar menampilkan "Retry (0/1)" (vote tidak
+	-- terhitung), tetapi RaidRestarted tetap terkirim. Kode lama
+	-- menganggapnya sukses, lalu mengulang tiap 8 detik tanpa pernah
+	-- benar-benar masuk arena.
+	--
+	-- Indikator sukses yang benar: layar hadiah hilang DAN karakter hidup.
+	-- RaidRestarted hanya dipakai sebagai pemicu untuk memeriksa itu.
+	do
+		local char = LocalPlayer and LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local alive = hum and hum.Health > 0
+		local rewardsGone = not raidRewardsVisible()
+
+		if retrySignals.restarted and alive and rewardsGone then
+			raid.retryPhase = "done"
+			logForge("Raid: entry ulang berhasil (layar hilang + karakter hidup)")
+			return "retried"
+		end
 	end
 
 	-- Fase tunggu sebelum entry ulang.
@@ -3035,14 +3129,20 @@ local function raidStepRetry()
 		-- benar, dan kita memanggilnya langsung tanpa menyentuh GUI.
 		local vote = raidRemote("Vote")
 		if vote then
-			local ok = pcall(function() vote:InvokeServer("Retry") end)
+			-- Tangkap NILAI BALIK remote. Log scan menunjukkan vote tidak
+			-- terhitung ("Retry (0/1)"), jadi server menolak. Dengan
+			-- mencatat balasannya, kita tahu apakah false/error/pesan.
+			local ok, ret = pcall(function() return vote:InvokeServer("Retry") end)
 			if ok then
 				raid.retryClicked = true
 				raid.retrySentAt = now
-				logForge("Raid: Vote('Retry') dikirim (entry ulang)")
+				logForge(string.format("Raid: Vote('Retry') -> %s",
+					tostring(ret)))
 			else
-				logForge("Raid: Vote('Retry') gagal dipanggil")
+				logForge("Raid: Vote('Retry') error: " .. tostring(ret))
 			end
+		else
+			logForge("Raid: remote Vote tidak ditemukan")
 		end
 
 		-- Cadangan: klik tombol bila remote tidak ditemukan.
@@ -3360,8 +3460,12 @@ local function raidAttackOnce(mob)
 	if not tool then return end
 	pcall(function() tool:Activate() end)
 
-	-- FIX LAG: jangan GetDescendants() tiap ayunan (4x/detik).
-	-- Daftar remote di-cache per Tool dan dipakai ulang.
+	-- UTAMA: panggil remote ToolActivated, sesuai bukti log scan:
+	--   OUT ToolActivated [RemoteFunction] x8  "Weapon", <nil>
+	-- Inilah jalur serangan yang benar; RemoteEvent di dalam Tool tidak ada.
+	pcall(function() weapon.fireToolActivated(tool) end)
+
+	-- Cadangan: RemoteEvent di dalam Tool (biasanya kosong).
 	for _, remote in ipairs(weaponRemotes(tool)) do
 		pcall(function() remote:FireServer(mob) end)
 		pcall(function() remote:FireServer() end)
