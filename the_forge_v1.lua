@@ -3173,15 +3173,15 @@ local function raidStepRetry()
 
 	local now = os.clock()
 
-	-- Sukses retry TIDAK boleh disimpulkan dari RaidRestarted saja.
-	--
-	-- Bukti dari game: layar menampilkan "Retry (0/1)" (vote tidak
-	-- terhitung), tetapi RaidRestarted tetap terkirim. Kode lama
-	-- menganggapnya sukses, lalu mengulang tiap 8 detik tanpa pernah
-	-- benar-benar masuk arena.
-	--
-	-- Indikator sukses yang benar: layar hadiah hilang DAN karakter hidup.
-	-- RaidRestarted hanya dipakai sebagai pemicu untuk memeriksa itu.
+	-- Vote sudah diterima server pada tick sebelumnya?
+	-- Ini penanda sukses yang PASTI, bukan tebakan dari layar.
+	if raid.voteAccepted then
+		raid.retryPhase = "done"
+		logForge("Raid: vote diterima, entry ulang selesai")
+		return "retried"
+	end
+
+	-- Cadangan: layar hilang + karakter hidup (mis. di-restart manual).
 	do
 		local char = LocalPlayer and LocalPlayer.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -3218,44 +3218,63 @@ local function raidStepRetry()
 		return "retried"
 	end
 
-	-- Kirim vote BERULANG selama layar masih tampil.
+	-- Kirim vote. CUKUP SEKALI bila diterima.
 	--
-	-- Bukti dari game: Vote('Retry') mengembalikan true, tetapi hitungan
-	-- di layar tetap "Retry (0/1)" dan raid tidak restart. Satu vote tidak
-	-- cukup karena server mungkin baru membuka jendela vote setelah
-	-- beberapa detik, atau vote pertama diabaikan.
+	-- Bukti dari game (forge_debug.log):
+	--   Vote('Retry') #1 -> true     <- diterima
+	--   Vote('Retry') #2 -> false    <- ditolak karena sudah vote
+	--   ... semua false
 	--
-	-- Sesuai keterangan pemain: bila tidak ada respons, game sendiri
-	-- keluar ke pulau utama dalam beberapa detik. Jadi GoToIsland tidak
-	-- perlu dikirim — cukup tunggu sampai layar hilang.
-	local every = 1.5
-	if now - (raid.retryLastTryAt or 0) >= every then
-		raid.retryLastTryAt = now
+	-- Jadi `true` adalah TANDA BERHASIL. Vote kedua dan seterusnya justru
+	-- ditolak. Versi lama tetap mengulang lalu menyimpulkan "gagal" ketika
+	-- layar tidak hilang, padahal vote sudah masuk.
+	--
+	-- Sekarang: kirim sekali. Bila hasilnya true, anggap sukses dan jangan
+	-- kirim lagi. Hanya kirim ulang bila hasil pertama false.
+	if not raid.voteAccepted then
+		local every = 1.5
+		if now - (raid.retryLastTryAt or 0) >= every then
+			raid.retryLastTryAt = now
 
-		local vote = raidRemote("Vote")
-		if vote then
-			local ok, ret = pcall(function() return vote:InvokeServer("Retry") end)
-			raid.retryHits = (raid.retryHits or 0) + 1
-			if ok then
-				logForge(string.format("Raid: Vote('Retry') #%d -> %s",
-					raid.retryHits, tostring(ret)))
+			local vote = raidRemote("Vote")
+			if vote then
+				local ok, ret = pcall(function() return vote:InvokeServer("Retry") end)
+				raid.retryHits = (raid.retryHits or 0) + 1
+				if ok then
+					logForge(string.format("Raid: Vote('Retry') #%d -> %s",
+						raid.retryHits, tostring(ret)))
+					-- true = diterima server. Ini sukses.
+					if ret == true then
+						raid.voteAccepted = true
+						logForge("Raid: vote DITERIMA, menunggu arena restart")
+					end
+				else
+					logForge("Raid: Vote('Retry') error: " .. tostring(ret))
+				end
 			else
-				logForge("Raid: Vote('Retry') error: " .. tostring(ret))
+				logForge("Raid: remote Vote tidak ditemukan")
 			end
-		else
-			logForge("Raid: remote Vote tidak ditemukan")
 		end
 	end
 
-	-- Tunggu sampai layar hadiah hilang. Game akan keluar sendiri bila
-	-- tidak ada respons.
+	-- Vote diterima server? Tunggu teleport, jangan berhenti.
+	--
+	-- Bukti dari game: setelah Vote('Retry') -> true, server memindahkan
+	-- pemain ke arena baru. Layar RaidRewards bisa masih tampil
+	-- sesaat selama proses itu, jadi layar BUKAN penanda gagal.
+	-- Yang menentukan hanyalah nilai balik vote.
+	if raid.voteAccepted then
+		setStatus("Raid: vote diterima, menunggu teleport ke arena")
+		return "waiting"
+	end
+
+	-- Belum pernah diterima: beri waktu sampai batas, lalu berhenti.
 	if not raid.retryGoneAt then
 		raid.retryGoneAt = now
 	end
 
 	local elapsed = now - raid.retryGoneAt
 	if elapsed > (tonumber(cfg.retryWindow) or 20) then
-		-- Sudah lama tapi layar masih ada: berhenti mencoba.
 		raid.retryPhase = "off"
 		logForge(string.format("Raid: entry ulang timeout %.0fs, berhenti", elapsed))
 		setStatus("Raid: entry gagal, berhenti")
@@ -3801,23 +3820,27 @@ function raidStart()
 				if not okR then
 					logForge("Raid retry error: " .. tostring(res))
 				elseif res == "retried" then
-					-- Retry berhasil: mulai siklus raid baru dari wave 0.
+					-- Vote diterima. Server akan memindahkan pemain ke arena
+					-- baru. Reset hitungan supaya wave mulai dari 1 lagi.
 					raid.wave = 0
 					raid.target = nil
 					raid.attacking = false
 					raid.gapUntil = 0
 					raid.lastSearchAt = 0
 					raid.retryPhase = "idle"
-					-- Karakter butuh waktu untuk hidup lagi setelah
-					-- RaidRestarted. Beri tenggang agar tidak langsung
-					-- memicu retry kedua.
-					raid.retryCooldownAt = os.clock() + 8
+					raid.voteAccepted = false
+					raid.retryGoneAt = nil
+					raid.retryHits = 0
+					raid.hadMobs = false
+					-- Karakter butuh waktu hidup lagi setelah teleport.
+					-- Beri tenggang agar tidak langsung dianggap mati lagi.
+					raid.retryCooldownAt = os.clock() + 10
 					setPhase("RAID_MULAI")
-					logForge("Raid: siklus baru setelah retry")
+					logForge("Raid: siklus baru setelah retry diterima")
 				elseif res == "exhausted" then
 					raid.running = false
 					logForge("Raid: berhenti, retry gagal")
-					setStatus("Raid berhenti: tiket habis / keluar")
+					setStatus("Raid berhenti: retry tidak diterima")
 					break
 				end
 				task.wait(raid.tick)
