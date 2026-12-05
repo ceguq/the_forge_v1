@@ -2649,6 +2649,7 @@ local raid = {
 	retryDeadline = 0,   -- batas menunggu respons Retry
 	retryPending = false,
 	retryPhase = "idle", -- idle | voting | done
+	retryCooldownAt = 0,
 
 	running = false,
 	token = 0,
@@ -2784,6 +2785,51 @@ local function raidRetryButtonVisible()
 	return raidFindRewardsButton("Retry") ~= nil
 end
 
+-- ------------------------------------------------------------
+-- PENANDA SUKSES RETRY (dari log nyata)
+-- ------------------------------------------------------------
+-- Log pemain membuktikan urutan ini:
+--
+--   13:43:33  KLIK: RaidRewards > Mainframe > Frame > Retry
+--   13:43:33  OUT Vote [RemoteFunction] "Retry"
+--   13:43:34  IN  VoteUpdated [RemoteEvent]
+--   13:43:36  IN  RaidRestarted [RemoteEvent]
+--   13:43:36  IN  ReplicaWrite [RemoteEvent] 1, 10, "RaidTicket", 1
+--
+-- Artinya:
+--   * Tombol GUI "Retry" memanggil Vote("Retry") secara otomatis.
+--   * Server membalas RaidRestarted saat retry BERHASIL.
+--   * RaidTicket berkurang 1 -> tiket terpakai.
+--
+-- RaidRestarted adalah penanda sukses paling andal. Kita pasang listener
+-- sekali saja (lazy), tidak memindai berulang.
+local retrySignals = { restarted = false, hooked = false, conns = {} }
+
+local function raidHookRetrySignals()
+	if retrySignals.hooked then return end
+	retrySignals.hooked = true
+
+	local function attach(container)
+		if not container then return end
+		for _, obj in ipairs(container:GetDescendants()) do
+			if obj:IsA("RemoteEvent") then
+				if obj.Name == "RaidRestarted" then
+					local ok = pcall(function()
+						local c = obj.OnClientEvent:Connect(function()
+							retrySignals.restarted = true
+						end)
+						table.insert(retrySignals.conns, c)
+					end)
+				end
+			end
+		end
+	end
+
+	pcall(attach, RS)
+	pcall(attach, workspace)
+	pcall(attach, LocalPlayer)
+end
+
 -- Mulai hitungan retry. Dipanggil saat mati atau selesai wave terakhir.
 local function raidBeginRetry(reason)
 	if not cfg.raidRetry then
@@ -2793,6 +2839,9 @@ local function raidBeginRetry(reason)
 	raid.retryPhase = "voting"
 	raid.retryTryAt = os.clock() + raid.retryWait
 	raid.retryDeadline = 0
+	retrySignals.restarted = false
+
+	pcall(raidHookRetrySignals)
 	setStatus(string.format("Raid %s, retry dalam %.0fs", reason, raid.retryWait))
 	logForge(string.format("Raid %s, retry dalam %.0fs", reason, raid.retryWait))
 end
@@ -2804,7 +2853,14 @@ local function raidStepRetry()
 
 	local now = os.clock()
 
-	-- Fase tunggu 10 detik.
+	-- Sukses terdeteksi lewat RaidRestarted dari server.
+	if retrySignals.restarted then
+		raid.retryPhase = "done"
+		logForge("Raid: retry berhasil (RaidRestarted diterima)")
+		return "retried"
+	end
+
+	-- Fase tunggu sebelum menekan Retry.
 	if raid.retryDeadline == 0 then
 		local left = raid.retryTryAt - now
 		if left > 0 then
@@ -2812,15 +2868,12 @@ local function raidStepRetry()
 			return "waiting"
 		end
 
-		-- Waktunya menekan Retry.
-		--
-		-- Urutan: tombol GUI dulu (terverifikasi ada), lalu remote sebagai
-		-- cadangan. Versi lama mendahulukan remote yang belum tentu ada.
+		-- Tekan Retry: tombol GUI dulu (log membuktikan tombol ini yang
+		-- memanggil Vote("Retry")), lalu remote Vote langsung bila tombol
+		-- tidak ditemukan.
 		local btn = raidFindRewardsButton("Retry")
-		if btn then
-			if raidClickButton(btn) then
-				logForge("Raid: tombol Retry diklik")
-			end
+		if btn and raidClickButton(btn) then
+			logForge("Raid: tombol Retry diklik")
 		else
 			local vote = raidRemote("Vote")
 			if vote then
@@ -2831,24 +2884,26 @@ local function raidStepRetry()
 			end
 		end
 
-		raid.retryDeadline = now + 5
+		-- Batas menunggu RaidRestarted. Log menunjukkan ~3 detik.
+		raid.retryDeadline = now + 6
 		return "waiting"
 	end
 
-	-- Menunggu respons. Layar RaidRewards hilang berarti retry diterima.
+	-- Menunggu RaidRestarted sampai batas waktu.
 	if now > raid.retryDeadline then
 		local char = LocalPlayer and LocalPlayer.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local alive = hum and hum.Health > 0
-		if (alive or not raidRewardsVisible()) and not raidRetryButtonVisible() then
+
+		-- Cadangan: layar hadiah hilang dan karakter hidup.
+		if alive and not raidRewardsVisible() then
 			raid.retryPhase = "done"
-			logForge("Raid: retry berhasil")
+			logForge("Raid: retry berhasil (layar hadiah hilang)")
 			return "retried"
 		end
 
-		-- Retry tidak direspons -> anggap tiket habis. Keluar lewat
-		-- tombol GoToIsland di layar hadiah (terverifikasi ada), lalu
-		-- remote sebagai cadangan.
+		-- Retry tidak direspons -> tiket habis. Keluar lewat tombol
+		-- GoToIsland di layar hadiah, lalu remote sebagai cadangan.
 		raid.retryPhase = "off"
 		local islandBtn = raidFindRewardsButton("GoToIsland")
 		if islandBtn then
@@ -3170,7 +3225,11 @@ local function raidStep(token)
 		raidDisableNoclip()
 		raid.target = nil
 		-- Mulai hitungan retry sekali saja (bukan tiap tick).
-		if raid.retryPhase == "idle" then
+		--
+		-- Masa tenggang: setelah retry berhasil, karakter kadang belum
+		-- hidup seketika. Tanpa jeda ini, raidStep melihat "mati" lagi dan
+		-- langsung memicu retry kedua pada detik yang sama.
+		if raid.retryPhase == "idle" and os.clock() >= (raid.retryCooldownAt or 0) then
 			raidBeginRetry("karakter mati")
 		end
 		return "dead"
@@ -3351,6 +3410,7 @@ function raidStart()
 	raid.retryPhase = "idle"
 	raid.retryTryAt = 0
 	raid.retryDeadline = 0
+	raid.retryCooldownAt = 0
 
 	setPhase("RAID_MULAI")
 	logForge("Raid dimulai")
@@ -3378,6 +3438,10 @@ function raidStart()
 					raid.gapUntil = 0
 					raid.lastSearchAt = 0
 					raid.retryPhase = "idle"
+					-- Karakter butuh waktu untuk hidup lagi setelah
+					-- RaidRestarted. Beri tenggang agar tidak langsung
+					-- memicu retry kedua.
+					raid.retryCooldownAt = os.clock() + 8
 					setPhase("RAID_MULAI")
 					logForge("Raid: siklus baru setelah retry")
 				elseif res == "exhausted" then
