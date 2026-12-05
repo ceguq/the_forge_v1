@@ -185,16 +185,18 @@ local cfg = {
 	raidRetry = false,
 	-- Jeda sebelum entry ulang setelah mati atau setelah menang wave 10.
 	--
-	-- PENTING: jendela vote di game hanya terbuka beberapa detik setelah
-	-- layar hasil muncul. Uji manual membuktikan vote yang dikirim SEGERA
-	-- langsung diterima. Menunggu terlalu lama membuat vote ditolak
-	-- ("Retry (0/1)").
+	-- Jeda sebelum menekan retry, dihitung sejak layar hasil MUNCUL.
 	--
-	-- Default 1 detik: cukup untuk layar Retry tampil, tidak sampai
-	-- melewati jendela vote.
-	retryDelay = 1,
-	-- Batas total waktu mencoba entry setelah jeda habis (detik).
-	retryWindow = 12,
+	-- Di game, layar hasil menampilkan reward satu per satu dengan jeda.
+	-- Bila retry ditekan terlalu cepat, layar langsung tertutup dan item
+	-- yang belum tampil bisa hilang. Karena itu kita beri waktu agar
+	-- animasi reward selesai dulu.
+	--
+	-- Ini jeda minimum; kalau tombol Retry belum bisa ditekan pada detik
+	-- itu, script menunggu sampai tombolnya siap.
+	retryDelay = 8,
+	-- Batas total waktu mencoba entry setelah layar muncul (detik).
+	retryWindow = 25,
 }
 
 -- Pilihan tier Asura di gate. UI menampilkan nomor, engine memakai angkanya.
@@ -3191,17 +3193,20 @@ local function raidBeginRetry(reason)
 		return
 	end
 	raid.retryPhase = "voting"
-	raid.retryTryAt = os.clock() + (tonumber(cfg.retryDelay) or 1)
+	-- Penanda waktu belum dimulai: jeda baru dihitung setelah layar hasil
+	-- benar-benar muncul (di raidStepRetry).
+	raid.retryTryAt = 0
 	raid.retryDeadline = 0
 	raid.retryWindowEnd = 0
 	raid.retryClicked = false
 	raid.retrySentAt = 0
+	raid.retryGoneAt = nil
 
 	pcall(raidHookRetrySignals)
-	setStatus(string.format("Raid %s, entry ulang dalam %.0fs",
-		reason, tonumber(cfg.retryDelay) or 10))
-	logForge(string.format("Raid %s, entry ulang dalam %.0fs",
-		reason, tonumber(cfg.retryDelay) or 10))
+	setStatus(string.format("Raid %s, tunggu reward %.0fs",
+		reason, tonumber(cfg.retryDelay) or 8))
+	logForge(string.format("Raid %s, retry %s detik setelah layar hasil muncul",
+		reason, tostring(tonumber(cfg.retryDelay) or 8)))
 end
 
 -- Dipanggil tiap tick saat retryPhase == "voting".
@@ -3233,20 +3238,28 @@ local function raidStepRetry()
 		end
 	end
 
-	-- Tunggu layar hasil muncul, bukan sekadar waktu tetap.
+	-- Tahap 1: tunggu layar hasil muncul.
 	--
-	-- Uji manual membuktikan vote yang dikirim SAAT layar Retry tampil
-	-- langsung diterima. Kalau dikirim sebelum layar muncul, vote hilang.
-	-- Jadi: tunggu sampai tombol Retry ada, lalu kirim.
-	if not raidRewardsVisible() and not raidFindRewardsButton("Retry") then
-		-- Layar belum muncul. Tunggu sampai batas cfg.retryDelay.
-		if now < raid.retryTryAt then
-			setStatus(string.format("Raid menunggu layar hasil %.0fs",
-				raid.retryTryAt - now))
-			return "waiting"
-		end
-		-- Lewat batas tapi layar tetap tidak muncul: coba kirim saja.
-		logForge("Raid: layar hasil tak terdeteksi, kirim vote langsung")
+	-- Layar ini menampilkan reward satu per satu. Jeda retry harus
+	-- dihitung SEJAK layar muncul, bukan sejak karakter mati. Kalau
+	-- dihitung sejak mati, jeda bisa habis sebelum reward tampil.
+	local screenUp = raidRewardsVisible() or raidFindRewardsButton("Retry") ~= nil
+	if not screenUp then
+		setStatus("Raid: menunggu layar hasil muncul")
+		return "waiting"
+	end
+
+	-- Tahap 2: layar sudah muncul. Mulai hitung jeda sekali saja.
+	if (raid.retryTryAt or 0) == 0 then
+		raid.retryTryAt = now + (tonumber(cfg.retryDelay) or 8)
+		logForge(string.format("Raid: layar hasil muncul, retry dalam %.0fs",
+			tonumber(cfg.retryDelay) or 8))
+	end
+
+	if now < raid.retryTryAt then
+		setStatus(string.format("Raid: reward tampil, retry %.0fs",
+			raid.retryTryAt - now))
+		return "waiting"
 	end
 
 	-- Layar hadiah sudah tidak ada? Berarti raid sudah restart / keluar.
