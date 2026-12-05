@@ -2899,25 +2899,41 @@ local function raidHookRetrySignals()
 	if retrySignals.hooked then return end
 	retrySignals.hooked = true
 
-	local function attach(container)
-		if not container then return end
-		for _, obj in ipairs(container:GetDescendants()) do
-			if obj:IsA("RemoteEvent") then
-				if obj.Name == "RaidRestarted" then
-					local ok = pcall(function()
-						local c = obj.OnClientEvent:Connect(function()
-							retrySignals.restarted = true
-						end)
-						table.insert(retrySignals.conns, c)
-					end)
-				end
-			end
-		end
+	local function tryConnect(obj)
+		if not obj or not obj:IsA("RemoteEvent") then return end
+		local ok = pcall(function()
+			local c = obj.OnClientEvent:Connect(function()
+				retrySignals.restarted = true
+			end)
+			table.insert(retrySignals.conns, c)
+		end)
+		return ok
 	end
 
-	pcall(attach, RS)
-	pcall(attach, workspace)
-	pcall(attach, LocalPlayer)
+	-- Cari berdasarkan nama di SELURUH tempat yang mungkin, bukan hanya
+	-- ReplicatedStorage/workspace/Player. Remote bisa berada di dalam
+	-- PlayerGui, Backpack, atau folder lain.
+	local roots = { RS, workspace }
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	if pg then roots[#roots + 1] = pg end
+	roots[#roots + 1] = LocalPlayer
+
+	for _, root in ipairs(roots) do
+		pcall(function()
+			local direct = root:FindFirstChild("RaidRestarted", true)
+			if direct then tryConnect(direct) end
+		end)
+		pcall(function()
+			for _, obj in ipairs(root:GetDescendants()) do
+				if obj.Name == "RaidRestarted" and obj:IsA("RemoteEvent") then
+					tryConnect(obj)
+				end
+			end
+		end)
+	end
+
+	logForge("Retry: listener RaidRestarted terpasang (" ..
+		#retrySignals.conns .. " koneksi)")
 end
 
 -- Mulai hitungan retry. Dipanggil saat mati atau selesai wave terakhir.

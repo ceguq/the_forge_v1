@@ -1291,11 +1291,21 @@ local remoteBatch = {
 	task = nil,
 }
 
+-- Catat satu remote yang lewat. Menyimpan nama, kelas, LOKASI, dan
+-- contoh argumen.
+
 local function noteRemote(direction, remote, args)
-	-- Simpan tiap (arah, nama) sebagai satu grup. Sertakan satu contoh
-	-- argumen; kalau argumen berubah-ubah, catat beberapa contoh.
 	local name = sanitize(remote.Name)
 	local key = direction .. "|" .. name
+
+	-- Simpan lokasi (GetFullName). Tanpa ini kita hanya tahu namanya,
+	-- bukan tempatnya, sehingga sulit memasang listener di script lain.
+	local location = ""
+	pcall(function()
+		local okFN, full = pcall(function() return remote:GetFullName() end)
+		if okFN and type(full) == "string" then location = full end
+	end)
+
 	local slot = remoteBatch.pending[key]
 	if slot then
 		slot.count = slot.count + 1
@@ -1312,6 +1322,7 @@ local function noteRemote(direction, remote, args)
 			direction = direction,
 			name = name,
 			class = remote.ClassName,
+			path = location,
 			count = 1,
 			samples = { summarizeArgs(table.unpack(args, 1, args.n)) },
 		}
@@ -1343,9 +1354,18 @@ local function flushRemotePending()
 			if #slot.samples > 1 then
 				sample = sample .. " | " .. slot.samples[2]
 			end
+			-- Sertakan lokasi remote agar bisa dipakai untuk memasang
+			-- listener di script lain.
+			local where = slot.path
+			if type(where) == "string" and #where > 0 then
+				where = where:gsub("^ReplicatedStorage%.?", "RS.")
+				where = where:gsub("^Workspace%.?", "WS.")
+			else
+				where = "?"
+			end
 			addLog(string.format(
-				"%s %s [%s] x%d  %s",
-				slot.direction, slot.name, slot.class, slot.count, sample
+				"%s %s [%s] x%d  %s  @ %s",
+				slot.direction, slot.name, slot.class, slot.count, sample, where
 			), slot.direction == "IN" and "warn" or "ok")
 			lines = lines + 1
 		end
