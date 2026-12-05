@@ -638,18 +638,19 @@ local function viewport()
 end
 local vp = viewport()
 
--- Ukuran mengikuti viewport.
--- TOP_GAP memberi ruang untuk topbar Roblox (ikon chat, menu, dll).
--- BOTTOM_GAP memberi jarak kecil dari tepi bawah layar.
-local TOP_GAP = 44
-local BOTTOM_GAP = 10
+-- Ukuran mengikuti viewport, dengan margin agar bagian game tetap terlihat.
+-- TOP_GAP    : ruang untuk topbar Roblox (chat, menu, emote)
+-- RIGHT_GAP  : sisa layar di kanan, supaya game tidak tertutup penuh
+-- BOTTOM_GAP : ruang di bawah untuk HUD (level, uang, hotbar)
+local TOP_GAP = 48
+local RIGHT_GAP = 60
+local BOTTOM_GAP = 120
 local EDGE = 8
 
--- Lebar: penuh layar dikurangi margin kiri-kanan, dibatasi WIN_W.
-local winW = math.min(WIN_W, vp.X - EDGE * 2)
+-- Lebar: layar dikurangi margin kiri dan kanan, dibatasi WIN_W.
+local winW = math.min(WIN_W, vp.X - EDGE - RIGHT_GAP)
 
--- Tinggi: penuh layar dikurangi topbar dan margin bawah, dibatasi
--- WIN_MAX_H. Di layar pendek (HP portrait) panel memakai sisa ruang.
+-- Tinggi: layar dikurangi topbar dan margin bawah, dibatasi WIN_MAX_H.
 local winH = math.min(WIN_MAX_H, vp.Y - TOP_GAP - BOTTOM_GAP)
 
 local win = new("Frame", {
