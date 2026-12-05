@@ -3024,22 +3024,34 @@ local function raidStepRetry()
 	-- muncul saat jeda habis, tunggu sampai tombolnya ada (maksimal
 	-- cfg.retryWindow), tanpa mengklik apa pun.
 	if not raid.retryClicked then
-		local btn = raidFindRewardsButton("Retry")
-		if btn then
-			if raidClickButton(btn) then
-				raid.retryClicked = true
-				raid.retrySentAt = now
-				logForge("Raid: tombol Retry diklik (entry ulang)")
-			end
-		else
-			local vote = raidRemote("Vote")
-			if vote then
-				pcall(function() vote:InvokeServer("Retry") end)
+		-- Utamakan REMOTE Vote("Retry"), bukan klik tombol.
+		--
+		-- Bukti dari forge_debug.log: tombol "diklik" tapi tidak ada
+		-- OUT Vote dan RaidRestarted tidak pernah datang. Klik sintetis
+		-- (getconnections/VIM) tidak memicu handler tombol di game ini.
+		--
+		-- Sebaliknya, log scan pemain membuktikan klik manual menghasilkan
+		-- OUT Vote [RemoteFunction] "Retry". Jadi remote itulah jalur yang
+		-- benar, dan kita memanggilnya langsung tanpa menyentuh GUI.
+		local vote = raidRemote("Vote")
+		if vote then
+			local ok = pcall(function() vote:InvokeServer("Retry") end)
+			if ok then
 				raid.retryClicked = true
 				raid.retrySentAt = now
 				logForge("Raid: Vote('Retry') dikirim (entry ulang)")
 			else
-				setStatus("Raid: menunggu tombol Retry muncul...")
+				logForge("Raid: Vote('Retry') gagal dipanggil")
+			end
+		end
+
+		-- Cadangan: klik tombol bila remote tidak ditemukan.
+		if not raid.retryClicked then
+			local btn = raidFindRewardsButton("Retry")
+			if btn and raidClickButton(btn) then
+				raid.retryClicked = true
+				raid.retrySentAt = now
+				logForge("Raid: tombol Retry diklik (cadangan, remote tidak ada)")
 			end
 		end
 
@@ -3090,18 +3102,22 @@ local function raidStepRetry()
 			return "retried"
 		end
 
-		-- Entry gagal -> GoToIsland. Tombol dulu, remote cadangan.
+		-- Entry gagal -> GoToIsland.
+		--
+		-- REMOTE dulu: log scan pemain membuktikan OUT GoToIsland
+		-- [RemoteFunction] (no args) benar-benar keluar dari raid, sedangkan
+		-- klik sintetis pada tombolnya tidak menghasilkan remote apa pun.
 		raid.retryPhase = "off"
-		local islandBtn = raidFindRewardsButton("GoToIsland")
-		if islandBtn then
-			raidClickButton(islandBtn)
-			logForge("Raid: entry ulang gagal, tombol GoToIsland diklik")
+		local island = raidRemote("GoToIsland")
+		if island then
+			pcall(function() island:InvokeServer() end)
+			logForge("Raid: entry ulang gagal, GoToIsland dikirim")
 			setStatus("Raid: entry gagal, kembali ke island")
 		else
-			local island = raidRemote("GoToIsland")
-			if island then
-				pcall(function() island:InvokeServer() end)
-				logForge("Raid: entry ulang gagal, GoToIsland dikirim")
+			local islandBtn = raidFindRewardsButton("GoToIsland")
+			if islandBtn then
+				raidClickButton(islandBtn)
+				logForge("Raid: entry ulang gagal, tombol GoToIsland diklik (cadangan)")
 				setStatus("Raid: entry gagal, kembali ke island")
 			else
 				logForge("Raid: entry gagal, tombol/remote GoToIsland tidak ada")
