@@ -179,6 +179,8 @@ local cfg = {
 	raid = false,
 	raidTier = 1,
 	raidRetry = false,
+	-- Jeda sebelum entry ulang setelah mati atau setelah menang wave 10.
+	retryDelay = 10,
 }
 
 -- Pilihan tier Asura di gate. UI menampilkan nomor, engine memakai angkanya.
@@ -241,6 +243,7 @@ function persist.save(mode)
 		"tier=" .. tostring(cfg.tier or 4),
 		"raidTier=" .. tostring(cfg.raidTier or 1),
 		"raidRetry=" .. tostring(cfg.raidRetry and "true" or "false"),
+		"retryDelay=" .. tostring(cfg.retryDelay or 10),
 		"height=" .. tostring(cfg.glideHeight or 10),
 		"speed=" .. tostring(cfg.glideSpeed or 35),
 		"scan=" .. tostring(cfg.scanRadius or 200),
@@ -368,6 +371,7 @@ local ACTIONS = {
 	end,
 	["Raid Tier"]           = function(value, index) cfg.raidTier = index or 1 end,
 	["Auto Retry"]          = function(on) cfg.raidRetry = on end,
+	["Jeda Retry"]          = function(value) cfg.retryDelay = value end,
 }
 
 -- ===== LOGO ORVIX =====
@@ -1234,6 +1238,9 @@ local bRaid = cardBox(pCombat, "Raid")
 toggleRow(bRaid, "Raid", "Combat", cfg.raid)
 selectRow(bRaid, "Raid Tier", RAID_TIERS, cfg.raidTier)
 toggleRow(bRaid, "Auto Retry", "Combat", cfg.raidRetry)
+-- Jeda sebelum entry ulang (detik). Dipakai setelah mati maupun setelah
+-- menang wave terakhir.
+sliderRow(bRaid, "Jeda Retry", 3, 60, 1, cfg.retryDelay, " dtk")
 
 -- Status dipakai bersama oleh Asura dan Raid agar tidak makan ruang.
 local bStat = cardBox(pCombat, "Status")
@@ -2644,7 +2651,6 @@ local raid = {
 	tick = 1 / 30,
 
 	-- Auto retry setelah mati atau setelah menang wave terakhir.
-	retryWait = 10,      -- detik jeda sebelum menekan Retry
 	retryTryAt = 0,      -- kapan Retry dicoba
 	retryDeadline = 0,   -- batas menunggu respons Retry
 	retryPending = false,
@@ -2831,19 +2837,27 @@ local function raidHookRetrySignals()
 end
 
 -- Mulai hitungan retry. Dipanggil saat mati atau selesai wave terakhir.
+--
+-- Alur yang diminta:
+--   1. Mati sebelum wave 10, ATAU menang sampai wave 10.
+--   2. Tunggu N detik (diatur slider "Jeda Retry").
+--   3. Entry ulang lewat Vote("Retry").
+--   4. Bila entry gagal (tidak ada RaidRestarted) -> GoToIsland.
 local function raidBeginRetry(reason)
 	if not cfg.raidRetry then
 		raid.retryPhase = "off"
 		return
 	end
 	raid.retryPhase = "voting"
-	raid.retryTryAt = os.clock() + raid.retryWait
+	raid.retryTryAt = os.clock() + (tonumber(cfg.retryDelay) or 10)
 	raid.retryDeadline = 0
 	retrySignals.restarted = false
 
 	pcall(raidHookRetrySignals)
-	setStatus(string.format("Raid %s, retry dalam %.0fs", reason, raid.retryWait))
-	logForge(string.format("Raid %s, retry dalam %.0fs", reason, raid.retryWait))
+	setStatus(string.format("Raid %s, entry ulang dalam %.0fs",
+		reason, tonumber(cfg.retryDelay) or 10))
+	logForge(string.format("Raid %s, entry ulang dalam %.0fs",
+		reason, tonumber(cfg.retryDelay) or 10))
 end
 
 -- Dipanggil tiap tick saat retryPhase == "voting".
@@ -2856,31 +2870,30 @@ local function raidStepRetry()
 	-- Sukses terdeteksi lewat RaidRestarted dari server.
 	if retrySignals.restarted then
 		raid.retryPhase = "done"
-		logForge("Raid: retry berhasil (RaidRestarted diterima)")
+		logForge("Raid: entry ulang berhasil (RaidRestarted diterima)")
 		return "retried"
 	end
 
-	-- Fase tunggu sebelum menekan Retry.
+	-- Fase tunggu sebelum entry ulang.
 	if raid.retryDeadline == 0 then
 		local left = raid.retryTryAt - now
 		if left > 0 then
-			setStatus(string.format("Raid retry %.0fs", left))
+			setStatus(string.format("Raid entry ulang %.0fs", left))
 			return "waiting"
 		end
 
-		-- Tekan Retry: tombol GUI dulu (log membuktikan tombol ini yang
-		-- memanggil Vote("Retry")), lalu remote Vote langsung bila tombol
-		-- tidak ditemukan.
+		-- Entry ulang: tombol GUI dulu (log membuktikan tombol Retry
+		-- memanggil Vote("Retry")), lalu remote Vote langsung.
 		local btn = raidFindRewardsButton("Retry")
 		if btn and raidClickButton(btn) then
-			logForge("Raid: tombol Retry diklik")
+			logForge("Raid: tombol Retry diklik (entry ulang)")
 		else
 			local vote = raidRemote("Vote")
 			if vote then
 				pcall(function() vote:InvokeServer("Retry") end)
-				logForge("Raid: RF Vote('Retry') dikirim")
+				logForge("Raid: Vote('Retry') dikirim (entry ulang)")
 			else
-				logForge("Raid: tombol Retry dan RF Vote tidak ditemukan")
+				logForge("Raid: tombol Retry dan remote Vote tidak ditemukan")
 			end
 		end
 
@@ -2898,33 +2911,32 @@ local function raidStepRetry()
 		-- Cadangan: layar hadiah hilang dan karakter hidup.
 		if alive and not raidRewardsVisible() then
 			raid.retryPhase = "done"
-			logForge("Raid: retry berhasil (layar hadiah hilang)")
+			logForge("Raid: entry ulang berhasil (layar hadiah hilang)")
 			return "retried"
 		end
 
-		-- Retry tidak direspons -> tiket habis. Keluar lewat tombol
-		-- GoToIsland di layar hadiah, lalu remote sebagai cadangan.
+		-- Entry gagal -> GoToIsland. Tombol dulu, remote cadangan.
 		raid.retryPhase = "off"
 		local islandBtn = raidFindRewardsButton("GoToIsland")
 		if islandBtn then
 			raidClickButton(islandBtn)
-			logForge("Raid: retry gagal, tombol GoToIsland diklik (tiket habis)")
-			setStatus("Raid: retry gagal, kembali ke island")
+			logForge("Raid: entry ulang gagal, tombol GoToIsland diklik")
+			setStatus("Raid: entry gagal, kembali ke island")
 		else
 			local island = raidRemote("GoToIsland")
 			if island then
 				pcall(function() island:InvokeServer() end)
-				logForge("Raid: retry gagal, GoToIsland dikirim (tiket habis)")
-				setStatus("Raid: retry gagal, kembali ke island")
+				logForge("Raid: entry ulang gagal, GoToIsland dikirim")
+				setStatus("Raid: entry gagal, kembali ke island")
 			else
-				logForge("Raid: retry gagal, tombol/remote GoToIsland tidak ada")
-				setStatus("Raid: retry gagal, keluar raid")
+				logForge("Raid: entry gagal, tombol/remote GoToIsland tidak ada")
+				setStatus("Raid: entry gagal, keluar raid")
 			end
 		end
 		return "exhausted"
 	end
 
-	setStatus("Raid: menunggu respons retry...")
+	setStatus("Raid: menunggu entry ulang...")
 	return "waiting"
 end
 
@@ -3644,6 +3656,7 @@ local function persistRestoreSettings(st)
 	if tonumber(st.speed) then cfg.glideSpeed = tonumber(st.speed) end
 	if tonumber(st.scan) then cfg.scanRadius = tonumber(st.scan) end
 	if st.raidRetry == "true" then cfg.raidRetry = true end
+	if tonumber(st.retryDelay) then cfg.retryDelay = tonumber(st.retryDelay) end
 end
 
 task.spawn(function()
