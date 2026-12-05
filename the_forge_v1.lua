@@ -168,11 +168,12 @@ local cfg = {
 	faceDown = true,
 	-- Senjata & ayunan otomatis.
 	autoWeapon = true,
-	-- Nyalakan mesin otomatis setelah pindah place?
-	-- Default FALSE. Kalau true, mode terakhir (Asura/Raid) dinyalakan
-	-- sendiri saat script dimuat ulang. Itu bisa membuat tombol Raid
-	-- ditolak karena Asura nyala duluan.
-	autoResume = false,
+	-- Nyalakan mesin otomatis berdasarkan PLACE, bukan sembarang tempat.
+	-- Place 84980181568016 = arena raid. Di pulau utama tidak dinyalakan
+	-- apa pun, supaya tidak salah tempat.
+	autoResume = true,
+	-- Place ID arena raid (dari log Roblox).
+	raidPlaceId = "84980181568016",
 	autoSwing = true,
 	swingDelay = 0.35,
 	-- Raid: hanya UI untuk sekarang, belum ada logika.
@@ -3771,8 +3772,25 @@ task.spawn(function()
 
 	persistRestoreSettings(st)
 
+	-- Auto-resume SADAR PLACE.
+	--
+	-- Raid hanya dinyalakan bila kita benar-benar di arena raid.
+	-- Di pulau utama, tidak ada yang dinyalakan.
+	--
+	-- PlaceId dibandingkan sebagai ANGKA, bukan string. game.PlaceId
+	-- kadang terbaca sebagai float (mis. 84980181568016.0), sehingga
+	-- perbandingan string bisa gagal padahal place-nya sama.
+	local hereNum = tonumber(game.PlaceId)
+	local raidNum = tonumber(cfg.raidPlaceId)
+	local isRaidPlace = (hereNum ~= nil and raidNum ~= nil and hereNum == raidNum)
+
 	if not cfg.autoResume then
 		logForge("Rejoin: pengaturan dipulihkan (mesin tidak dinyalakan otomatis)")
+		return
+	end
+	if not isRaidPlace then
+		logForge("Rejoin: bukan arena raid (place " .. tostring(game.PlaceId)
+			.. "), mesin tidak dinyalakan")
 		return
 	end
 
