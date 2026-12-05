@@ -641,7 +641,8 @@ local winH = math.min(WIN_H, vp.Y - 24)
 local win = new("Frame", {
 	Name = "Window", Parent = gui, BackgroundColor3 = C.bg, ClipsDescendants = true,
 	Size = UDim2.fromOffset(winW, winH),
-	Position = UDim2.fromOffset(math.floor((vp.X - winW) / 2), math.floor((vp.Y - winH) / 2)),
+	-- Tempel di sisi kiri layar, bukan tengah.
+	Position = UDim2.fromOffset(12, math.floor((vp.Y - winH) / 2)),
 })
 corner(win, 12)
 stroke(win, C.line, 1)
@@ -784,13 +785,44 @@ makeDraggable(header, win)
 makeDraggable(icon, icon, function() setOpen(true) end)
 
 do
+	-- Resize dari grip pojok kanan-bawah.
+	-- Lebar minimum diturunkan agar UI bisa dibuat kecil, dan tinggi
+	-- minimum juga supaya masih bisa dipakai.
 	local startSize
 	dragger(grip,
 		function() startSize = win.AbsoluteSize end,
 		function(d)
 			win.Size = UDim2.fromOffset(
-				math.clamp(startSize.X + d.X, 420, 960),
-				math.clamp(startSize.Y + d.Y, 280, 700)
+				math.clamp(startSize.X + d.X, 320, 960),
+				math.clamp(startSize.Y + d.Y, 240, 700)
+			)
+		end
+	)
+end
+
+-- Grip kedua di sisi kanan (tengah vertikal): menariknya hanya mengubah
+-- LEBAR, ketinggian tetap. Berguna untuk memanjangkan panel tanpa
+-- mengubah tinggi.
+do
+	local sideGrip = new("TextButton", {
+		Parent = win, AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -2, 0.5, 0),
+		Size = UDim2.fromOffset(10, 60),
+		BackgroundTransparency = 1, Text = "", ZIndex = 10,
+	})
+	new("Frame", {
+		Parent = sideGrip, AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -3, 0.5, 0),
+		Size = UDim2.fromOffset(2, 40),
+		BackgroundColor3 = C.line, BackgroundTransparency = 0.3, ZIndex = 10,
+	})
+	local startSize
+	dragger(sideGrip,
+		function() startSize = win.AbsoluteSize end,
+		function(d)
+			win.Size = UDim2.fromOffset(
+				math.clamp(startSize.X + d.X, 320, 960),
+				win.AbsoluteSize.Y
 			)
 		end
 	)
