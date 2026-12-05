@@ -5,3 +5,6 @@ test_rejoin_ui.lua
 *.png
 the-forge-auto-play-prd.md
 data.md
+
+test_scan_log.lua
+test_retry.lua
