@@ -181,7 +181,15 @@ local cfg = {
 	raidTier = 1,
 	raidRetry = false,
 	-- Jeda sebelum entry ulang setelah mati atau setelah menang wave 10.
-	retryDelay = 10,
+	--
+	-- PENTING: jendela vote di game hanya terbuka beberapa detik setelah
+	-- layar hasil muncul. Uji manual membuktikan vote yang dikirim SEGERA
+	-- langsung diterima. Menunggu terlalu lama membuat vote ditolak
+	-- ("Retry (0/1)").
+	--
+	-- Default 1 detik: cukup untuk layar Retry tampil, tidak sampai
+	-- melewati jendela vote.
+	retryDelay = 1,
 	-- Batas total waktu mencoba entry setelah jeda habis (detik).
 	retryWindow = 12,
 }
@@ -1351,7 +1359,7 @@ selectRow(bRaid, "Raid Tier", RAID_TIERS, cfg.raidTier)
 toggleRow(bRaid, "Auto Retry", "Combat", cfg.raidRetry)
 -- Jeda sebelum entry ulang (detik). Dipakai setelah mati maupun setelah
 -- menang wave terakhir.
-sliderRow(bRaid, "Jeda Retry", 3, 60, 1, cfg.retryDelay, " dtk")
+sliderRow(bRaid, "Jeda Retry", 0, 30, 1, cfg.retryDelay, " dtk")
 
 -- Status dipakai bersama oleh Asura dan Raid agar tidak makan ruang.
 local bStat = cardBox(pCombat, "Status")
@@ -3145,7 +3153,7 @@ local function raidBeginRetry(reason)
 		return
 	end
 	raid.retryPhase = "voting"
-	raid.retryTryAt = os.clock() + (tonumber(cfg.retryDelay) or 10)
+	raid.retryTryAt = os.clock() + (tonumber(cfg.retryDelay) or 1)
 	raid.retryDeadline = 0
 	raid.retryWindowEnd = 0
 	raid.retryClicked = false
@@ -3187,10 +3195,20 @@ local function raidStepRetry()
 		end
 	end
 
-	-- Fase tunggu sebelum entry ulang.
-	if now < raid.retryTryAt then
-		setStatus(string.format("Raid entry ulang %.0fs", raid.retryTryAt - now))
-		return "waiting"
+	-- Tunggu layar hasil muncul, bukan sekadar waktu tetap.
+	--
+	-- Uji manual membuktikan vote yang dikirim SAAT layar Retry tampil
+	-- langsung diterima. Kalau dikirim sebelum layar muncul, vote hilang.
+	-- Jadi: tunggu sampai tombol Retry ada, lalu kirim.
+	if not raidRewardsVisible() and not raidFindRewardsButton("Retry") then
+		-- Layar belum muncul. Tunggu sampai batas cfg.retryDelay.
+		if now < raid.retryTryAt then
+			setStatus(string.format("Raid menunggu layar hasil %.0fs",
+				raid.retryTryAt - now))
+			return "waiting"
+		end
+		-- Lewat batas tapi layar tetap tidak muncul: coba kirim saja.
+		logForge("Raid: layar hasil tak terdeteksi, kirim vote langsung")
 	end
 
 	-- Layar hadiah sudah tidak ada? Berarti raid sudah restart / keluar.
