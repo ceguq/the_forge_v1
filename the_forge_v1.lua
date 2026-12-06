@@ -3016,6 +3016,12 @@ local raid = {
 	checkpointTimeout = 10,
 	entryPhase = "idle",   -- idle | checkpoint | portal | masuk | selesai | gagal
 	entryToken = 0,
+	-- Gerbang: pertarungan belum dimulai sampai rute masuk selesai DAN
+	-- jeda lewat. Tanpa ini, raid.step berjalan saat karakter masih di
+	-- portal dan PivotTo mendarat bertabrakan dengan rute masuk.
+	entryDone = false,
+	battleAt = 0,
+	entryDelay = 3,        -- detik jeda setelah masuk arena
 }
 
 local function raidClearHover()
@@ -4174,6 +4180,9 @@ function raidStart()
 	raid.retryTryAt = 0
 	raid.retryDeadline = 0
 	raid.retryCooldownAt = 0
+	raid.entryPhase = "idle"
+	raid.entryDone = false
+	raid.battleAt = 0
 
 	setPhase("RAID_MULAI")
 	logForge("Raid dimulai")
@@ -4248,16 +4257,15 @@ function raidStart()
 	task.spawn(function()
 		local lastLogged = nil
 		while raid.running and raid.token == myToken and gui.Parent do
-			-- Retry berjalan lebih dulu: saat mati atau selesai wave,
-			-- raidStep akan terus mengembalikan "dead"/"done", dan kita
-			-- tidak ingin terus memicu beginRetry.
+			-- RETRY diperiksa LEBIH DULU. Kalau gerbang didahulukan,
+			-- retry yang sudah aktif tidak akan diproses saat gerbang
+			-- masih tertutup (mis. rute masuk gagal).
 			if raid.retryPhase == "voting" then
 				local okR, res = pcall(raid.stepRetry)
 				if not okR then
 					logForge("Raid retry error: " .. tostring(res))
 				elseif res == "retried" then
-					-- Vote diterima. Server akan memindahkan pemain ke arena
-					-- baru. Reset hitungan supaya wave mulai dari 1 lagi.
+					-- Vote diterima. Server memindahkan pemain ke arena baru.
 					raid.wave = 0
 					raid.target = nil
 					raid.attacking = false
@@ -4269,8 +4277,10 @@ function raidStart()
 					raid.retryHits = 0
 					raid.hadMobs = false
 					-- Karakter butuh waktu hidup lagi setelah teleport.
-					-- Beri tenggang agar tidak langsung dianggap mati lagi.
 					raid.retryCooldownAt = os.clock() + 10
+					-- Tutup gerbang lagi selama tenggang.
+					raid.entryDone = false
+					raid.battleAt = raid.retryCooldownAt
 					setPhase("RAID_MULAI")
 					logForge("Raid: siklus baru setelah retry diterima")
 				elseif res == "exhausted" then
@@ -4280,6 +4290,33 @@ function raidStart()
 					break
 				end
 				task.wait(raid.tick)
+
+			-- GERPANG ENTRY: selama rute masuk belum selesai, raid.step
+			-- tidak dijalankan. raid.step akan menyangka tidak ada mob lalu
+			-- PivotTo mendarat, bertabrakan dengan rute checkpoint/portal.
+			elseif not raid.entryDone then
+				if raid.entryPhase == "selesai" then
+					local root0 = getRoot()
+					-- raid.findMob, bukan findBoss: mob raid bernama
+					-- Zombie/Skeleton/Oni, bukan "asura".
+					local boss0 = root0 and raid.findMob(root0.Position, cfg.scanRadius)
+					if boss0 and raid.battleAt == 0 then
+						raid.battleAt = os.clock() + raid.entryDelay
+						logForge(string.format(
+							"Raid: arena terdeteksi, jeda %.0fs sebelum bertarung",
+							raid.entryDelay))
+						setStatus("Raid: bersiap...")
+					end
+					if raid.battleAt > 0 and os.clock() >= raid.battleAt then
+						raid.entryDone = true
+						raid.battleAt = 0
+						setPhase("RAID_MULAI")
+						logForge("Raid: mulai bertarung")
+						setStatus("Raid: memindai mob...")
+					end
+				end
+				task.wait(raid.tick)
+
 			else
 				local ok, state = pcall(raid.step, myToken)
 				if not ok then
@@ -4294,16 +4331,11 @@ function raidStart()
 					if lastLogged ~= "done" then
 						logForge(string.format("Raid selesai %d wave", raid.maxWave))
 					end
-					-- Jangan break: biarkan retry berjalan.
 				end
 				lastLogged = state
 
 				-- Retry dimatikan pengguna: berhenti seperti biasa.
-				if state == "done" and not cfg.raidRetry then
-					raid.running = false
-					break
-				end
-				if state == "dead" and not cfg.raidRetry then
+				if (state == "done" or state == "dead") and not cfg.raidRetry then
 					raid.running = false
 					break
 				end
