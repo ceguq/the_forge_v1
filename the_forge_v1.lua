@@ -3169,6 +3169,22 @@ local function raidFindCheckpointPart()
 end
 
 -- Jarak ke portal raid.
+-- Apakah kita SUDAH berada di place arena raid?
+--
+-- Ini pemeriksaan paling murah dan paling andal. game.PlaceId tidak
+-- berubah selama kita di arena, sedangkan mob bisa belum spawn atau
+-- sedang mati. Dulu "sudah di arena" ditebak dari mob terlihat, sehingga
+-- setelah masuk arena tapi mob belum muncul, script mengulang rute
+-- teleport dan gagal karena karakter sudah di arena.
+--
+-- Dibandingkan sebagai ANGKA: game.PlaceId kadang terbaca float
+-- (84980181568016.0), sehingga perbandingan string bisa gagal.
+function raid.inRaidPlace()
+	local here = tonumber(game.PlaceId)
+	local want = tonumber(cfg.raidPlaceId)
+	return here ~= nil and want ~= nil and here == want
+end
+
 function raid.distanceToPortal()
 	local root = getRoot()
 	if not root or not raid.portalPos then return math.huge end
@@ -4212,11 +4228,25 @@ function raidStart()
 		task.wait(1)
 		if not raid.running or raid.token ~= myToken then return end
 
+		-- ------------------------------------------------------------
+		-- SUDAH DI ARENA? Cek PLACE, bukan mob.
+		-- ------------------------------------------------------------
+		-- Logika yang benar: kalau karakter sudah di place arena raid,
+		-- langsung bertarung. Mob bisa belum spawn, jadi menebak dari
+		-- "mob terlihat" salah — rute teleport akan diulang padahal
+		-- karakter sudah di arena.
+		if raid.inRaidPlace() then
+			logForge("Raid: sudah di place arena, lewati rute masuk")
+			raid.entryPhase = "selesai"
+			return
+		end
+
 		local root = getRoot()
-		local bossHere = root and findBoss(root.Position, cfg.scanRadius)
+		local bossHere = root and raid.findMob(root.Position, cfg.scanRadius)
 
 		if bossHere then
-			logForge("Raid: sudah di arena (bos terlihat), lewati rute masuk")
+			logForge("Raid: mob terlihat, lewati rute masuk")
+			raid.entryPhase = "selesai"
 			return
 		end
 
@@ -4228,12 +4258,17 @@ function raidStart()
 
 		if res == "ok" then
 			-- Server akan memindahkan karakter ke arena. Beri waktu.
+			-- Penanda tiba: place berubah ATAU mob terlihat.
 			logForge("Raid: menunggu teleport ke arena...")
 			local waited = 0
 			while waited < 25 and raid.running and raid.token == myToken do
+				if raid.inRaidPlace() then
+					logForge("Raid: tiba di place arena, mulai bertarung")
+					return
+				end
 				local r2 = getRoot()
-				if r2 and findBoss(r2.Position, cfg.scanRadius) then
-					logForge("Raid: bos terlihat, mulai bertarung")
+				if r2 and raid.findMob(r2.Position, cfg.scanRadius) then
+					logForge("Raid: mob terlihat, mulai bertarung")
 					return
 				end
 				task.wait(0.5)
@@ -4295,18 +4330,39 @@ function raidStart()
 			-- tidak dijalankan. raid.step akan menyangka tidak ada mob lalu
 			-- PivotTo mendarat, bertabrakan dengan rute checkpoint/portal.
 			elseif not raid.entryDone then
-				if raid.entryPhase == "selesai" then
+				if raid.entryPhase == "gagal" then
+					-- Rute gagal: ulangi, jangan diam selamanya.
+					raid.entryPhase = "idle"
+					raid.entryDone = false
+					task.spawn(function()
+						task.wait(3)
+						if not raid.running or raid.token ~= myToken then return end
+						if raid.inRaidPlace() then
+							raid.entryPhase = "selesai"
+							return
+						end
+						raid.entryToken = raid.entryToken + 1
+						raid.entryFlow(raid.entryToken)
+					end)
+					logForge("Raid: rute masuk gagal, ulangi dalam 3 detik")
+					task.wait(raid.tick)
+
+				elseif raid.entryPhase == "selesai" then
 					local root0 = getRoot()
-					-- raid.findMob, bukan findBoss: mob raid bernama
-					-- Zombie/Skeleton/Oni, bukan "asura".
-					local boss0 = root0 and raid.findMob(root0.Position, cfg.scanRadius)
-					if boss0 and raid.battleAt == 0 then
+					-- Pemicu jeda: PLACE arena, bukan mob terlihat.
+					-- Mob bisa belum spawn saat baru masuk arena; menunggu
+					-- mob membuat gerbang tidak pernah terbuka.
+					local inArena = raid.inRaidPlace()
+						or (root0 and raid.findMob(root0.Position, cfg.scanRadius) ~= nil)
+
+					if inArena and raid.battleAt == 0 then
 						raid.battleAt = os.clock() + raid.entryDelay
 						logForge(string.format(
 							"Raid: arena terdeteksi, jeda %.0fs sebelum bertarung",
 							raid.entryDelay))
 						setStatus("Raid: bersiap...")
 					end
+
 					if raid.battleAt > 0 and os.clock() >= raid.battleAt then
 						raid.entryDone = true
 						raid.battleAt = 0
