@@ -4361,19 +4361,37 @@ function raidStart()
 			or "Diagnosa: remote ToolActivated TIDAK ADA")
 	end)
 
-	-- Diagnostik tiket: buktikan apakah Stash bisa dibaca tanpa dibuka.
-	-- Nanti angka ini yang menentukan Auto Raid: farm Asura atau berangkat.
+	-- Pembaca tiket berjalan terus selama Raid aktif.
+	--
+	-- Game hanya membuat slot item untuk tab inventory yang sedang dibuka.
+	-- Karena itu tiket bisa tidak terbaca bila Stash tertutup. Daripada
+	-- menebak, script memperingatkan dan terus mencoba; begitu kamu
+	-- membuka Stash, nilainya langsung terbaca tanpa start ulang.
+	raid.tiket = nil
 	task.spawn(function()
-		task.wait(1)
-		local n, why = raid.readTicket()
-		if n then
-			logForge("Tiket: " .. tostring(n))
-			if setTiketText then
-				setTiketText(string.format("%d / %d", n, cfg.targetTiket or 7))
+		local warned = false
+		while raid.running and raid.token == myToken do
+			local n, why = raid.readTicket()
+			if n then
+				raid.tiket = n
+				raid.tiketAt = os.clock()
+				logForge(string.format("Tiket: %d / %d", n, cfg.targetTiket or 7))
+				if setTiketText then
+					setTiketText(string.format("%d / %d", n, cfg.targetTiket or 7))
+				end
+				warned = false
+			else
+				raid.tiket = nil
+				if setTiketText then setTiketText("BUKA STASH") end
+				if not warned then
+					warned = true
+					logForge("Tiket: TIDAK TERBACA. Buka menu inventory (Stash), "
+						.. "lalu pilih tab yang memuat Raid Ticket. "
+						.. "Script akan membaca ulang otomatis.")
+					setStatus("Buka menu inventory (Stash) untuk membaca tiket")
+				end
 			end
-		else
-			logForge("Tiket: tidak terbaca (" .. tostring(why) .. ")")
-			if setTiketText then setTiketText("-") end
+			task.wait(3)
 		end
 	end)
 
