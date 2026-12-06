@@ -183,6 +183,12 @@ local cfg = {
 	raid = false,
 	raidTier = 1,
 	raidRetry = false,
+	-- Mode raid. false = Raid Biasa (scan/bunuh/retry saja),
+	-- true = Auto Raid (siklus tiket + farm Asura + masuk arena).
+	-- UI belum memakai ini; mesin menyusul.
+	autoRaid = false,
+	-- Target tiket untuk Auto Raid.
+	targetTiket = 7,
 	-- Jeda sebelum entry ulang setelah mati atau setelah menang wave 10.
 	--
 	-- Jeda sebelum menekan retry, dihitung sejak layar hasil MUNCUL.
@@ -213,6 +219,9 @@ local setStatusText = function() end
 local setStateText = function() end
 local setKillText = function() end
 local setLogText = function() end
+local setModeText = function() end
+local setTiketText = function() end
+local setWaveText = function() end
 local asuraToggleRef
 local raidToggleRef
 local setStatus = function() end
@@ -422,6 +431,13 @@ local ACTIONS = {
 		end
 	end,
 	["Raid Tier"]           = function(value, index) cfg.raidTier = index or 1 end,
+	["Raid Mode"]           = function(value, index)
+		-- index 1 = Raid Biasa, 2 = Auto Raid.
+		-- Hanya menyimpan pilihan; mesin dibaca saat Raid dinyalakan.
+		cfg.autoRaid = (index == 2)
+		logForge("Raid: mode " .. tostring(value))
+	end,
+	["Target Tiket"]        = function(value) cfg.targetTiket = value end,
 	["Auto Retry"]          = function(on) cfg.raidRetry = on end,
 	["Jeda Retry"]          = function(value) cfg.retryDelay = value end,
 	["Auto Load saat Teleport"] = function(on)
@@ -1447,15 +1463,24 @@ selectRow(bAsura, "Difficulty", TIERS, cfg.tier)
 
 -- Raid: UI saja. Logika belum dipasang (tombol tidak memanggil mesin).
 local bRaid = cardBox(pCombat, "Raid")
+-- Mode dipilih lebih dulu: menentukan apakah script menyentuh portal
+-- (Auto Raid) atau hanya bertarung (Raid Biasa).
+selectRow(bRaid, "Mode", {"Raid Biasa", "Auto Raid"},
+	cfg.autoRaid and 2 or 1)
 raidToggleRef = toggleRow(bRaid, "Raid", "Combat", cfg.raid)
 selectRow(bRaid, "Raid Tier", RAID_TIERS, cfg.raidTier)
 toggleRow(bRaid, "Auto Retry", "Combat", cfg.raidRetry)
 -- Jeda sebelum entry ulang (detik). Dipakai setelah mati maupun setelah
 -- menang wave terakhir.
 sliderRow(bRaid, "Jeda Retry", 0, 30, 1, cfg.retryDelay, " dtk")
+-- Hanya berlaku untuk Auto Raid.
+sliderRow(bRaid, "Target Tiket", 1, 7, 1, cfg.targetTiket, " tiket")
 
 -- Status dipakai bersama oleh Asura dan Raid agar tidak makan ruang.
 local bStat = cardBox(pCombat, "Status")
+setModeText = infoRow(bStat, "Mode", "-")
+setTiketText = infoRow(bStat, "Tiket", "-")
+setWaveText = infoRow(bStat, "Wave", "-")
 setStateText = infoRow(bStat, "State", "-")
 setKillText = infoRow(bStat, "Boss defeated", "0")
 setStatusText = infoRow(bStat, "Status", "-")
@@ -4027,6 +4052,9 @@ function raid.step(token)
 				raid.wave = 1
 			end
 			logForge(string.format("Raid wave %d dimulai", raid.wave))
+			-- Perbarui baris Wave dan Mode di panel.
+			setWaveText(string.format("%d / %d", raid.wave, raid.maxWave))
+			setModeText(cfg.autoRaid and "AUTO RAID" or "RAID BIASA")
 		end
 	elseif raid.hadMobs and raid.gapUntil == 0 then
 		-- Mob habis padahal sebelumnya ada: wave ini benar-benar selesai.
@@ -4520,6 +4548,11 @@ arenaStop = raid.stopAsuraLoop
 -- ===== MULAI =====
 setPage("General")
 setOpen(true)
+
+-- Isi awal baris status agar tidak menampilkan "-" saat panel dibuka.
+setModeText(cfg.autoRaid and "AUTO RAID" or "RAID BIASA")
+setTiketText("-")
+setWaveText("-")
 
 -- Catat boot ini. Kalau setelah pindah place baris baru tidak muncul di
 -- forge_boot.log, berarti script memang tidak dijalankan ulang dan
