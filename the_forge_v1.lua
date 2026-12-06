@@ -4604,6 +4604,7 @@ function raidStart()
 			while raid.running and raid.token == myToken do
 				if raid.inRaidPlace() then
 					logForge("Auto Raid: sudah di place arena, langsung bertarung")
+					pcall(raid.stopFarmAsura)
 					raid.entryPhase = "selesai"
 					return
 				end
@@ -4621,18 +4622,27 @@ function raidStart()
 					if lastLog ~= tiket then
 						lastLog = tiket
 						logForge(string.format(
-							"Auto Raid: tiket %d < %d, TIDAK berangkat",
+							"Auto Raid: tiket %d < %d, farm Asura dulu",
 							tiket, target))
 					end
 					setStatus(string.format(
-						"Auto Raid: tiket %d/%d, butuh %d", tiket, target, target))
+						"Auto Raid: tiket %d/%d, farm Asura", tiket, target))
+					-- Tiket kurang: JANGAN cuma diam. Jalankan mesin
+					-- Asura untuk mengejar tiket, lalu cek lagi tiap 3 dtk.
+					pcall(raid.startFarmAsura)
 				else
 					logForge(string.format(
 						"Auto Raid: tiket %d >= %d, berangkat", tiket, target))
+					-- Tiket cukup: hentikan farm sebelum berangkat supaya
+					-- tidak ada dua mesin hover di karakter yang sama.
+					pcall(raid.stopFarmAsura)
 					break
 				end
 				task.wait(3)
 			end
+			-- Keluar dari loop (berangkat / dihentikan): farm tidak boleh
+			-- tertinggal berjalan.
+			pcall(raid.stopFarmAsura)
 			if not raid.running or raid.token ~= myToken then return end
 
 			-- ------------------------------------------------------------
@@ -4820,6 +4830,13 @@ function raidStop()
 	raid.target = nil
 	raid.attacking = false
 
+	-- Farm Asura yang dijalankan Auto Raid juga harus ikut berhenti.
+	-- Tanpa ini, mematikan Raid meninggalkan mesin Asura berjalan
+	-- sendirian dan karakter terus terbang ke arena Asura.
+	if raid.farming and raid.stopFarmAsura then
+		pcall(raid.stopFarmAsura)
+	end
+
 	-- Mode dimatikan: hapus state agar tidak dilanjutkan otomatis
 	-- setelah pindah place.
 	pcall(persist.clear)
@@ -4835,6 +4852,87 @@ function raidStop()
 	end
 	setPhase("BERHENTI")
 	logForge("Raid dihentikan")
+end
+
+-- ------------------------------------------------------------
+-- FARM ASURA UNTUK AUTO RAID
+-- ------------------------------------------------------------
+-- Auto Raid butuh tiket. Kalau tiket < target, jalankan mesin Asura
+-- yang SUDAH ADA (fullCycle) alih-alih menulis ulang.
+--
+-- Beda penting dengan tombol "Asura's":
+--   * TIDAK memanggil persist.save("asura"), karena mode yang disimpan
+--     harus tetap "raid" agar rejoin melanjutkan Auto Raid.
+--   * Tidak melalui raid.ensureAsuraLoop, karena fungsi itu menolak
+--     berjalan selama raid.running (dan saat farm, raid.running = true).
+--   * Bisa dihentikan kapan saja oleh raid.stopFarmAsura.
+function raid.startFarmAsura()
+	if raid.farming then return end
+	if RUNNING then
+		logForge("Farm Asura: mesin Asura sudah berjalan, pakai yang ada")
+		raid.farming = true
+		raid.farmToken = engineToken
+		return
+	end
+
+	RUNNING = true
+	engineToken = engineToken + 1
+	raid.farming = true
+	raid.farmToken = engineToken
+	local myToken = engineToken
+
+	-- Reset state tarung, sama seperti start Asura biasa.
+	spawnWaitStart = os.clock()
+	respawnStart = 0
+	phase1Max = nil
+	trackedBoss = nil
+	lastTeleportPos = nil
+	arenaPos = nil
+	lastSwingAt = 0
+	attacking = false
+	stopGlide()
+	setPhase("MENUNGGU")
+
+	logForge("Farm Asura: tiket kurang, mulai farm tiket")
+	setStatus("Auto Raid: farm Asura mengejar tiket")
+
+	task.spawn(function()
+		while RUNNING and engineToken == myToken and raid.farming do
+			local ok, err = pcall(fullCycle, myToken)
+			if ok then
+				break
+			end
+			logForge("Farm Asura error: " .. tostring(err))
+			pcall(clearHover)
+			attacking = false
+			if engineToken ~= myToken or not RUNNING or not raid.farming then break end
+			task.wait(3)
+		end
+		if engineToken == myToken then
+			RUNNING = false
+			pcall(clearHover)
+			attacking = false
+			if raid.farming then
+				raid.farming = false
+				logForge("Farm Asura: siklus berhenti sendiri")
+			end
+		end
+	end)
+end
+
+function raid.stopFarmAsura()
+	if not raid.farming then return end
+	raid.farming = false
+	raid.farmToken = nil
+
+	if RUNNING then
+		RUNNING = false
+		engineToken = engineToken + 1
+		attacking = false
+		pcall(stopGlide)
+		pcall(clearHover)
+	end
+	logForge("Farm Asura: dihentikan (tiket cukup atau Raid dimatikan)")
 end
 
 function raid.ensureAsuraLoop()
