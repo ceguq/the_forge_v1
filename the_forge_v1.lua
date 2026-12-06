@@ -3288,6 +3288,16 @@ local function fullCycle(token)
 	while RUNNING and engineToken == token and gui.Parent do
 		attempts = attempts + 1
 
+		-- Catat tiket SEBELUM tarung. Ini pembanding untuk mengetahui
+		-- apakah hadiah Asura benar-benar sudah masuk setelah kill.
+		-- (Farm Asura: tier 4 menjatuhkan 3-4 tiket per match.)
+		local tiketSebelum
+		if raid and raid.tiket then
+			tiketSebelum = raid.tiket
+		elseif raid and raid.tiketNow then
+			tiketSebelum = raid.tiketNow()
+		end
+
 		-- 1. Sudah di arena? Kalau ya, langsung tarung.
 		setPhase("SCAN_AWAL")
 		local root = getRoot()
@@ -3297,15 +3307,10 @@ local function fullCycle(token)
 			local result = fightLoop(token)
 			if result == "kill" then
 				setPhase("COOLDOWN")
-				if raid and raid.readTicket and raid.onIsland and raid.onIsland() then
-					local fresh = raid.readTicket()
-					if fresh then
-						pcall(raid.rememberIslandTiket, fresh)
-						raid.tiket = fresh
-						logForge(string.format(
-							"Farm Asura: tiket setelah kill %d/%d",
-							fresh, tonumber(cfg.targetTiket) or 7))
-					end
+				-- Tunggu tiket BENAR-BENAR bertambah (drop 3-4 tiket per
+				-- match tier 4, dan hadiahnya tidak selalu masuk seketika).
+				if raid and raid.waitTicketGain then
+					raid.waitTicketGain(tiketSebelum, 20)
 				end
 				if raid and raid.farmGoalReached and raid.farmGoalReached() then
 					logForge("Farm Asura: tiket cukup, tidak menunggu cooldown")
@@ -3358,19 +3363,12 @@ local function fullCycle(token)
 					local fight = fightLoop(token)
 					if fight == "kill" then
 						setPhase("COOLDOWN")
-						-- Baca ULANG tiket sebelum memutuskan apa pun.
-						-- Asura mati = tiket bertambah, dan keputusan
-						-- "farm lagi atau berangkat raid" bergantung pada
-						-- angka terbaru, bukan angka sebelum tarung.
-						if raid and raid.readTicket and raid.onIsland and raid.onIsland() then
-							local fresh = raid.readTicket()
-							if fresh then
-								pcall(raid.rememberIslandTiket, fresh)
-								raid.tiket = fresh
-								logForge(string.format(
-									"Farm Asura: tiket setelah kill %d/%d",
-									fresh, tonumber(cfg.targetTiket) or 7))
-							end
+						-- Tunggu tiket BENAR-BENAR bertambah. Drop tier 4
+						-- adalah 3-4 tiket dan bisa masuk beberapa detik
+						-- setelah bos hilang, jadi membaca sekali tepat
+						-- setelah kill hampir selalu mendapat angka lama.
+						if raid and raid.waitTicketGain then
+							raid.waitTicketGain(tiketSebelum, 20)
 						end
 						-- Bila tiket sudah cukup, siklus Asura berhenti di
 						-- sini: Auto Raid akan lanjut ke raid.
@@ -5678,7 +5676,6 @@ end
 -- padahal tiket sudah cukup: kejadian nyata di forge_debug.log
 --   02:49:42  Boss defeated, kembali ke pulau
 --   02:50:01  Portal: RequestTeleport      <- masuk Asura LAGI
--- padahal tiket 6 -> harusnya naik lalu berangkat raid.
 --
 -- Nilainya diambil dari Stash SEGAR bila memungkinkan (kita berada di
 -- pulau, jadi Stash bisa dibaca). Bila belum terbaca, pakai riwayat.
@@ -5698,6 +5695,57 @@ function raid.farmGoalReached()
 	if not n then n = raid.tiketNow() end
 	if not n then return false end
 	return n >= target
+end
+
+-- Tunggu sampai tiket BENAR-BENAR bertambah setelah Asura mati.
+--
+-- Data lapangan: tier 4 menjatuhkan 3-4 tiket per match, dan hadiah itu
+-- tidak selalu masuk seketika bos hilang. Bukti log pemain:
+--   02:49:36  Boss hilang
+--   02:49:39  Tiket: 6/7        <- masih angka SEBELUM hadiah
+--   02:49:42  Boss defeated
+-- Membaca sekali tepat setelah kill karena itu hampir selalu mendapat
+-- angka lama, sehingga script menyimpulkan "belum cukup" lalu menyerang
+-- Asura lagi padahal tiket sudah bertambah.
+--
+-- Fungsi ini memantau Stash tiap 1 detik sampai nilainya NAIK, atau
+-- sampai batas waktu. Mengembalikan nilai terakhir dan apakah naik.
+function raid.waitTicketGain(before, timeout)
+	before = tonumber(before)
+	local limit = tonumber(timeout) or 20
+	local t0 = os.clock()
+	local last = before
+
+	while raid.running and os.clock() - t0 < limit do
+		if raid.onIsland and raid.onIsland() then
+			local n = raid.readTicket()
+			if n then
+				last = n
+				if not before or n > before then
+					raid.rememberIslandTiket(n)
+					raid.tiket = n
+					logForge(string.format(
+						"Farm Asura: tiket %s -> %d/%d",
+						before and tostring(before) or "?", n,
+						tonumber(cfg.targetTiket) or 7))
+					return n, true
+				end
+			end
+		else
+			-- Sudah bukan di pulau (mis. masih di arena): tidak bisa
+			-- memantau Stash. Keluar dan biarkan siklus berjalan.
+			return nil, false
+		end
+		task.wait(1)
+	end
+
+	if last then
+		raid.tiket = last
+		logForge(string.format(
+			"Farm Asura: tiket tidak bertambah dalam %.0fs (tetap %d)",
+			limit, last))
+	end
+	return last, false
 end
 
 function raid.stopFarmAsura()
