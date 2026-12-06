@@ -206,6 +206,11 @@ local cfg = {
 	tiketIsland = nil,
 	tiketUsed = 0,
 	tiketIslandAt = 0,
+	-- Umur riwayat (os.time saat terbaca sah). Dipakai untuk mencegah
+	-- script memakai angka lama terus-menerus: riwayat yang terlalu tua
+	-- dianggap tidak layak, sehingga Auto Raid tidak "stuck" di nilai
+	-- tiket dari putaran sebelumnya.
+	tiketAt = 0,
 	-- Jeda sebelum entry ulang setelah mati atau setelah menang wave 10.
 	--
 	-- Jeda sebelum menekan retry, dihitung sejak layar hasil MUNCUL.
@@ -288,6 +293,7 @@ function persist.save(mode)
 		"targetTiket=" .. tostring(cfg.targetTiket or 7),
 		"tiketIsland=" .. tostring(cfg.tiketIsland or ""),
 		"tiketUsed=" .. tostring(cfg.tiketUsed or 0),
+		"tiketAt=" .. tostring(cfg.tiketAt or 0),
 		"raidRetry=" .. tostring(cfg.raidRetry and "true" or "false"),
 		"retryDelay=" .. tostring(cfg.retryDelay or 10),
 		"rejoinOnTeleport=" .. tostring(cfg.rejoinOnTeleport and "true" or "false"),
@@ -336,6 +342,7 @@ function persist.restoreSettings(st)
 	if tonumber(st.targetTiket) then cfg.targetTiket = tonumber(st.targetTiket) end
 	if tonumber(st.tiketIsland) then cfg.tiketIsland = tonumber(st.tiketIsland) end
 	if tonumber(st.tiketUsed) then cfg.tiketUsed = tonumber(st.tiketUsed) end
+	if tonumber(st.tiketAt) then cfg.tiketAt = tonumber(st.tiketAt) end
 	if tonumber(st.height) then cfg.glideHeight = tonumber(st.height) end
 	if tonumber(st.speed) then cfg.glideSpeed = tonumber(st.speed) end
 	if tonumber(st.scan) then cfg.scanRadius = tonumber(st.scan) end
@@ -3960,8 +3967,43 @@ function raid.rememberIslandTiket(n)
 	end
 	cfg.tiketIsland = n
 	cfg.tiketIslandAt = os.clock()
+	cfg.tiketAt = os.time()
 	cfg.tiketUsed = 0
 	pcall(persist.save, "raid")
+end
+
+-- ------------------------------------------------------------
+-- PENGECEKAN TIKET BERKALA
+-- ------------------------------------------------------------
+-- SATU pintu untuk tahu nilai tiket saat ini. Dipanggil berkala oleh
+-- pembaca tiket dan oleh gerbang Auto Raid, sehingga tidak mungkin
+-- keputusan memakai angka lama dari putaran sebelumnya.
+--
+-- Aturan (diminta): pemindaian Stash HANYA di pulau utama.
+--
+--   DI PULAU  -> pindai Stash. Hasilnya menjadi angka SAH (riwayat).
+--                Gagal baca -> nil, bukan angka lama.
+--   DI ARENA  -> tidak memindai. Pakai riwayat pulau - pemakaian.
+--   DI LAINNYA (mis. arena Asura) -> tidak memindai dan tidak memakai
+--                riwayat: nilai tidak diketahui, jadi nil.
+--
+-- Mengembalikan: nilai (angka/nil), sumber ("pulau"/"riwayat"/"luar")
+function raid.refreshTicket()
+	if raid.onIsland() then
+		local n = raid.readTicket()
+		if n then
+			raid.rememberIslandTiket(n)
+			return n, "pulau"
+		end
+		return nil, "pulau"
+	end
+
+	if raid.inRaidPlace() then
+		return raid.tiketNow(), "riwayat"
+	end
+
+	-- Place lain (arena Asura / guild): jangan pindai, jangan pakai angka lama.
+	return nil, "luar"
 end
 
 -- ------------------------------------------------------------
@@ -4716,68 +4758,69 @@ function raidStart()
 	-- Pembaca tiket HANYA untuk Auto Raid.
 	--
 	-- Raid Biasa tidak boleh membaca tiket sama sekali (desain: scan,
-	-- bunuh, retry saja). Membacanya tidak berbahaya, tetapi memisahkan
-	-- jalur membuat kedua mode mudah dibuktikan berbeda.
+	-- bunuh, retry saja).
 	--
-	-- Stash hanya tersedia di pulau utama. Di place arena menu itu tidak
-	-- bisa dibuka, jadi:
-	--   * DI LUAR arena : pindai Stash, simpan angkanya sebagai riwayat.
-	--   * DI ARENA      : TIDAK memindai. Nilai "sekarang" dihitung dari
-	--                     riwayat pulau dikurangi pemakaian (Activate
-	--                     sukses dan retry diterima).
+	-- Pengecekan BERKALA tiap 3 detik lewat raid.refreshTicket(), yang
+	-- memusatkan aturan:
+	--   * DI PULAU  -> pindai Stash (satu-satunya tempat yang dipindai).
+	--   * DI ARENA  -> jangan pindai; pakai riwayat pulau - pemakaian.
+	--   * DI LAIN   -> nilai tidak diketahui (nil), jangan pakai angka lama.
+	-- Dengan begitu nilai tiket tidak pernah "nyangkut" di angka lama.
 	raid.tiket = nil
 	if cfg.autoRaid then
 		task.spawn(function()
 			local warned = false
-			local inArenaLogged = false
+			local lastSource = nil
+			local lastValue
 			while raid.running and raid.token == myToken do
-				if raid.inRaidPlace() then
-					-- Di arena: pakai riwayat, jangan pindai Stash.
-					raid.tiket = raid.tiketNow()
-					if setTiketText then
-						if raid.tiket then
-							setTiketText(string.format("~%d / %d", raid.tiket,
-								tonumber(cfg.targetTiket) or 7))
-						else
-							setTiketText("TANPA RIWAYAT")
-						end
-					end
-					if not inArenaLogged then
-						inArenaLogged = true
-						warned = false
+				local n, source = raid.refreshTicket()
+				raid.tiket = n
+				raid.tiketAt = os.clock()
+
+				-- Catat perubahan sumber/nilai saja, agar log tidak banjir.
+				if source ~= lastSource then
+					lastSource = source
+					if source == "pulau" then
+						logForge("Tiket: memindai Stash di pulau")
+					elseif source == "riwayat" then
 						logForge(string.format(
 							"Tiket: di arena, pakai riwayat pulau (sisa %s)",
-							raid.tiket and tostring(raid.tiket) or "tidak ada"))
-					end
-					task.wait(3)
-				else
-					if inArenaLogged then
-						inArenaLogged = false
-						logForge("Tiket: kembali di luar arena, baca ulang Stash")
-					end
-					local n = raid.readTicket()
-					if n then
-						raid.rememberIslandTiket(n)
-						raid.tiket = n
-						raid.tiketAt = os.clock()
-						logForge(string.format("Tiket: %d / %d", n, cfg.targetTiket or 7))
-						if setTiketText then
-							setTiketText(string.format("%d / %d", n, cfg.targetTiket or 7))
-						end
-						warned = false
+							n and tostring(n) or "tidak ada"))
 					else
-						raid.tiket = nil
-						if setTiketText then setTiketText("BUKA STASH") end
-						if not warned then
-							warned = true
-							logForge("Tiket: TIDAK TERBACA. Buka menu inventory (Stash), "
-								.. "lalu pilih tab yang memuat Raid Ticket. "
-								.. "Script akan membaca ulang otomatis.")
-							setStatus("Buka menu inventory (Stash) untuk membaca tiket")
+						logForge("Tiket: di luar pulau/arena, nilai tidak diketahui")
+					end
+				end
+
+				if n then
+					if setTiketText then
+						if source == "riwayat" then
+							setTiketText(string.format("~%d / %d", n,
+								tonumber(cfg.targetTiket) or 7))
+						else
+							setTiketText(string.format("%d / %d", n,
+								tonumber(cfg.targetTiket) or 7))
 						end
 					end
-					task.wait(3)
+					if lastValue ~= n or lastSource ~= source then
+						logForge(string.format("Tiket: %d / %d", n,
+							tonumber(cfg.targetTiket) or 7))
+					end
+					warned = false
+				else
+					if setTiketText then
+						setTiketText(source == "pulau" and "BUKA STASH" or "-")
+					end
+					if source == "pulau" and not warned then
+						warned = true
+						logForge("Tiket: TIDAK TERBACA. Buka menu inventory (Stash), "
+							.. "lalu pilih tab yang memuat Raid Ticket. "
+							.. "Script akan membaca ulang otomatis.")
+						setStatus("Buka menu inventory (Stash) untuk membaca tiket")
+					end
 				end
+
+				lastValue = n
+				task.wait(3)
 			end
 		end)
 	end
@@ -4819,7 +4862,10 @@ function raidStart()
 					return
 				end
 
-				local tiket = raid.tiket
+				-- Nilai tiket diambil SEGAR tiap putaran loop, bukan dari
+				-- raid.tiket yang bisa tertinggal dari putaran sebelumnya.
+				local tiket, sumber = raid.refreshTicket()
+				raid.tiket = tiket
 				local target = tonumber(cfg.targetTiket) or 7
 
 				-- TIKET CUKUP: berangkat HANYA DARI PULAU.
@@ -4858,11 +4904,24 @@ function raidStart()
 					setStatus("Auto Raid: menunggu pulang ke pulau")
 					task.wait(3)
 				elseif tiket == nil then
-					if lastLog ~= "tunggu" then
-						lastLog = "tunggu"
-						logForge("Auto Raid: menunggu tiket terbaca (buka Stash)")
+					-- Nilai tidak diketahui.
+					--
+					-- Di arena Asura / place lain: JANGAN memulai farm dan
+					-- JANGAN berangkat. Farm baru sah dijalankan dari pulau,
+					-- setelah Stash benar-benar terbaca.
+					if sumber == "luar" then
+						if lastLog ~= "luar" then
+							lastLog = "luar"
+							logForge("Auto Raid: di luar pulau, tiket belum diketahui; menunggu pulang")
+						end
+						setStatus("Auto Raid: menunggu pulang ke pulau")
+					else
+						if lastLog ~= "tunggu" then
+							lastLog = "tunggu"
+							logForge("Auto Raid: menunggu tiket terbaca (buka Stash)")
+						end
+						setStatus("Auto Raid: menunggu tiket terbaca")
 					end
-					setStatus("Auto Raid: menunggu tiket terbaca")
 					task.wait(3)
 				else
 					if lastLog ~= tiket then
