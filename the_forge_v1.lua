@@ -1453,9 +1453,27 @@ end
 -- pilihan. Dipakai untuk memilih batu rune, yang jumlahnya bisa banyak
 -- dan namanya panjang.
 --
--- Panel daftar dipasang di `win`, BUKAN di dalam baris. Kalau dipasang di
--- dalam ScrollingFrame, daftarnya akan terpotong atau ikut tergulung.
-local function dropdownRow(page, name)
+-- BUG NYATA (laporan pemain, screenshot):
+--   Panel dropdown muncul sebagai overlay MENIMPA kartu KONTROL, bukan
+--   di bawah barisnya. Penyebabnya: panel dipasang di dalam `win`.
+--   `win` memakai ClipsDescendants = true dan memiliki UIPadding/posisi
+--   sendiri, sehingga koordinat relatif dihitung dari dalam window —
+--   bukan dari layar. Akibatnya panel bergeser jauh dari barisnya.
+--
+-- Perbaikan: panel dipasang di `gui` (root ScreenGui) dengan koordinat
+-- ABSOLUT layar. Dengan begitu posisinya selalu tepat di bawah baris,
+-- tidak terpotong ClipsDescendants, dan tidak terpengaruh scroll.
+local dropdownOpen = nil   -- hanya satu dropdown terbuka pada satu waktu
+
+local function closeAllDropdowns()
+	if dropdownOpen then
+		local fn = dropdownOpen
+		dropdownOpen = nil
+		pcall(fn)
+	end
+end
+
+local function dropdownRow(page, name, onOpen)
 	local row = rowBase(page, "TextButton")
 	row.Text = ""
 	hover(row, row, C.card, C.hover)
@@ -1473,14 +1491,13 @@ local function dropdownRow(page, name)
 		Size = UDim2.fromOffset(14, 22), TextXAlignment = Enum.TextXAlignment.Center,
 	})
 
-	local api = { options = {}, value = "", _row = row, _open = false }
+	local api = { options = {}, value = "", _row = row, _panel = nil, _open = false }
 
-	-- Panel daftar. Satu panel per dropdown, dibuat sekali lalu
-	-- ditampilkan/disembunyikan.
+	-- Panel daftar. Dipasang di `gui`, BUKAN di `win`.
 	local panel = new("Frame", {
-		Parent = win, Visible = false, BackgroundColor3 = C.panel,
-		Size = UDim2.fromOffset(200, 0), AutomaticSize = Enum.AutomaticSize.Y,
-		ZIndex = 50,
+		Parent = gui, Visible = false, BackgroundColor3 = C.panel,
+		Size = UDim2.fromOffset(200, 0),
+		ZIndex = 200,
 	})
 	corner(panel, 8)
 	stroke(panel, C.line, 1)
@@ -1490,20 +1507,22 @@ local function dropdownRow(page, name)
 	})
 	local list = new("ScrollingFrame", {
 		Parent = panel, BackgroundTransparency = 1, BorderSizePixel = 0,
-		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
-		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		Size = UDim2.new(1, 0, 0, 28), CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 3,
-		ScrollBarImageColor3 = C.line, ZIndex = 51,
+		ScrollBarImageColor3 = C.line, ZIndex = 201,
 	})
 	new("UIListLayout", {
 		Parent = list, Padding = UDim.new(0, 4),
 		SortOrder = Enum.SortOrder.LayoutOrder,
 	})
+	api._panel = panel
 
 	local function close()
 		panel.Visible = false
 		api._open = false
 		caret.Text = "v"
+		if dropdownOpen == close then dropdownOpen = nil end
 	end
 
 	local function pick(text)
@@ -1524,7 +1543,7 @@ local function dropdownRow(page, name)
 				Parent = list, BackgroundTransparency = 1, Text = "(kosong)",
 				Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = C.muted,
 				Size = UDim2.new(1, 0, 0, 28), TextXAlignment = Enum.TextXAlignment.Left,
-				ZIndex = 52,
+				ZIndex = 202,
 			})
 			new("UIPadding", {Parent = empty, PaddingLeft = UDim.new(0, 8)})
 			return
@@ -1534,7 +1553,7 @@ local function dropdownRow(page, name)
 				Parent = list, LayoutOrder = i, BackgroundColor3 = C.card,
 				Text = tostring(text), Font = Enum.Font.GothamMedium, TextSize = 12,
 				TextColor3 = C.ink, TextXAlignment = Enum.TextXAlignment.Left,
-				Size = UDim2.new(1, 0, 0, 28), ZIndex = 52,
+				Size = UDim2.new(1, 0, 0, 28), ZIndex = 202,
 			})
 			corner(btn, 6)
 			new("UIPadding", {Parent = btn, PaddingLeft = UDim.new(0, 8)})
@@ -1553,27 +1572,48 @@ local function dropdownRow(page, name)
 	track(row.MouseButton1Click:Connect(function()
 		if api._open then close() return end
 
-		-- Posisi panel: tepat di bawah baris, sejajar kirinya.
-		local winPos = win.AbsolutePosition
+		-- Tutup dropdown lain lebih dulu.
+		closeAllDropdowns()
+
+		-- Muat isi terbaru bila pemanggil menyediakannya.
+		if onOpen then
+			local ok, opts = pcall(onOpen, api)
+			if ok and type(opts) == "table" then api.SetOptions(opts) end
+		end
+
+		-- Koordinat ABSOLUT layar: row.AbsolutePosition sudah berupa
+		-- piksel layar, dan panel berada di `gui` yang juga memakai
+		-- koordinat layar.
 		local rowPos = row.AbsolutePosition
 		local rowSize = row.AbsoluteSize
-		local relY = rowPos.Y - winPos.Y + rowSize.Y + 2
-		panel.Size = UDim2.fromOffset(math.max(160, rowSize.X - 16), 0)
-		panel.Position = UDim2.fromOffset(rowPos.X - winPos.X + 8, relY)
-		-- Batasi tinggi agar tidak keluar jendela.
-		local maxH = math.max(120, win.AbsoluteSize.Y - relY - 12)
-		list.Size = UDim2.new(1, 0, 0, 0)
-		list.CanvasSize = UDim2.new()
+		local vp2 = viewport()
+		local w = math.max(180, rowSize.X - 16)
+		local x = rowPos.X + 8
+		-- Jepit ke dalam layar HANYA bila ukuran viewport benar-benar
+		-- diketahui. Kalau viewport terbaca 0 (mis. GUI belum terpasang),
+		-- menjepit justru melempar panel ke tepi kiri layar.
+		if vp2 and vp2.X > w + 16 then
+			x = math.clamp(x, 4, vp2.X - w - 4)
+		end
+		local y = rowPos.Y + rowSize.Y + 4
+
+		local count = math.max(1, #api.options)
+		local wanted = count * 32 + 12
+		local maxH = 240
+		if vp2 and vp2.Y > 200 then
+			maxH = math.min(240, math.max(80, vp2.Y - y - 8))
+		end
+		local h = math.min(wanted, maxH)
+
+		panel.Size = UDim2.fromOffset(w, h)
+		panel.Position = UDim2.fromOffset(x, y)
+		list.Size = UDim2.new(1, 0, 1, 0)
+		list.CanvasSize = UDim2.new(0, 0, 0, count * 32)
+
 		panel.Visible = true
 		api._open = true
+		dropdownOpen = close
 		caret.Text = "^"
-
-		-- Bila isinya lebih tinggi dari ruang tersedia, batasi.
-		task.defer(function()
-			if not panel.Visible then return end
-			local h = math.min(panel.AbsoluteSize.Y, maxH)
-			list.Size = UDim2.fromOffset(panel.AbsoluteSize.X - 12, h - 12)
-		end)
 	end))
 
 	return api
@@ -1755,12 +1795,53 @@ buttonRow(bRun, "STOP DARURAT", function() arenaStop() end, true)
 local bSell = cardBox(pCombat, "Sell")
 toggleRow(bSell, "Sell", "Combat", cfg.sellEnabled)
 
+-- Membaca nama item dari Stash. Hanya NAMA, tidak ada penjualan.
+local function loadRuneNames()
+	local out = {}
+	local stash = raid and raid.findStash and raid.findStash()
+	if not stash then return out end
+	for _, obj in ipairs(stash:GetDescendants()) do
+		if obj:IsA("TextLabel") and obj.Name == "ItemName" then
+			local nm = (obj.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+			if nm ~= "" then
+				local low = string.lower(nm)
+				-- Hanya nama yang benar-benar batu rune.
+				if low:find("rune", 1, true) or low:find("batu", 1, true) then
+					local dup = false
+					for _, v in ipairs(out) do
+						if v == nm then dup = true break end
+					end
+					if not dup then out[#out + 1] = nm end
+				end
+			end
+		end
+	end
+	table.sort(out)
+	return out
+end
+
+-- Deklarasi maju: dipakai closure onOpen di bawah, didefinisikan setelah
+-- baris info dibuat. Tanpa ini closure akan menulis ke variabel global.
+local setSellInfo = function() end
+
 local sellCatRow = dropdownRow(bSell, "Kategori Item")
 sellCatRow.SetOptions(SELL_CATEGORIES)
 sellCatRow.Set(SELL_CATEGORIES[cfg.sellCategory] or SELL_CATEGORIES[1])
 
 -- Baris pilihan batu rune, hanya tampil saat kategori "Batu Rune".
-local sellRuneRow = dropdownRow(bSell, "Batu Rune")
+-- Daftar dibaca ULANG setiap dropdown dibuka, jadi tidak basi ketika
+-- pemain baru memperoleh rune. Tombol MUAT tetap ada untuk memaksa
+-- baca tanpa membuka dropdown.
+local sellRuneRow = dropdownRow(bSell, "Batu Rune", function()
+	local list = loadRuneNames()
+	cfg.sellRunes = list
+	if #list == 0 then
+		setSellInfo("tidak ada rune (buka Stash)")
+	else
+		setSellInfo(string.format("%d rune", #list))
+	end
+	return list
+end)
 sellRuneRow.SetOptions(cfg.sellRunes)
 sellRuneRow.Set(cfg.sellRune)
 
@@ -1778,27 +1859,7 @@ applySellCategory(SELL_CATEGORIES[cfg.sellCategory] or SELL_CATEGORIES[1])
 -- menerapkan visibilitas baris rune. Tidak perlu handler klik tambahan.
 
 buttonRow(bSell, "MUAT DAFTAR RUNE", function()
-	-- Membaca nama item dari Stash. Hanya NAMA, tidak ada penjualan.
-	local list = {}
-	local stash = raid.findStash and raid.findStash()
-	if stash then
-		for _, obj in ipairs(stash:GetDescendants()) do
-			if obj:IsA("TextLabel") and obj.Name == "ItemName" then
-				local nm = (obj.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
-				if nm ~= "" then
-					local low = string.lower(nm)
-					if low:find("rune", 1, true) or low:find("batu", 1, true) then
-						local dup = false
-						for _, v in ipairs(list) do
-							if v == nm then dup = true break end
-						end
-						if not dup then list[#list + 1] = nm end
-					end
-				end
-			end
-		end
-	end
-	table.sort(list)
+	local list = loadRuneNames()
 	cfg.sellRunes = list
 	sellRuneRow.SetOptions(list)
 	if #list == 0 then
@@ -1894,6 +1955,9 @@ setPage = function(name)
 	for n, p in pairs(pages) do p.Visible = (n == name) end
 	for n, item in pairs(nav) do item.SetActive(n == name) end
 	titleLabel.Text = name
+	-- Panel dropdown menempel pada layar (bukan pada halaman), jadi ia
+	-- tidak ikut tersembunyi saat pindah halaman. Tutup manual.
+	if closeAllDropdowns then closeAllDropdowns() end
 end
 for _, name in ipairs(navOrder) do
 	track(nav[name].Button.MouseButton1Click:Connect(function() setPage(name) end))
