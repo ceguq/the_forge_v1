@@ -225,6 +225,16 @@ local cfg = {
 	retryDelay = 8,
 	-- Batas total waktu mencoba entry setelah layar muncul (detik).
 	retryWindow = 25,
+
+	-- ---------- SELL ----------
+	-- UI dulu; mesin penjualan belum dipasang.
+	sellEnabled = false,
+	-- 1 = Batu Rune (satu-satunya kategori untuk sekarang).
+	sellCategory = 1,
+	-- Nama rune yang dipilih di dropdown. Kosong = belum dipilih.
+	sellRune = "",
+	-- Isi dropdown, diisi dari Stash saat pengguna menekan MUAT.
+	sellRunes = {},
 }
 
 -- Pilihan tier Asura di gate. UI menampilkan nomor, engine memakai angkanya.
@@ -243,6 +253,15 @@ local setKillText = function() end
 local setLogText = function() end
 local setModeText = function() end
 local setTiketText = function() end
+-- Sell: kategori & penerap visibilitas baris rune. Dideklarasikan maju
+-- karena ACTIONS (dibuat sebelum UI) memanggilnya.
+local SELL_CATEGORIES = {"Batu Rune"}
+local applySellCategory = function() end
+-- Tabel `raid` didefinisikan jauh di bawah (mesin raid), sedangkan tombol
+-- Sell di halaman Combat sudah membutuhkannya saat diklik. Tanpa
+-- deklarasi maju ini, callback melihat `raid` sebagai nil:
+--   attempt to index a nil value (global 'raid')
+local raid = nil
 local asuraToggleRef
 local raidToggleRef
 local setStatus = function() end
@@ -521,6 +540,27 @@ local ACTIONS = {
 	["Jeda Retry"]          = function(value)
 		cfg.retryDelay = value
 		pcall(persist.save, "raid")
+	end,
+	-- Sell (UI saja untuk sekarang)
+	["Sell"]                = function(on)
+		cfg.sellEnabled = on
+		logForge("Sell: " .. (on and "ON" or "OFF"))
+	end,
+	["Kategori Sell"]       = function(value, index)
+		cfg.sellCategory = index or 1
+	end,
+	["Kategori Item"]       = function(value)
+		-- Dipanggil dropdown kategori. Indeks dicari dari nama agar tidak
+		-- bergantung pada urutan argumen dropdown.
+		for i, v in ipairs(SELL_CATEGORIES or {}) do
+			if v == value then cfg.sellCategory = i break end
+		end
+		if applySellCategory then applySellCategory(value) end
+	end,
+	["Batu Rune"]           = function(value)
+		-- value = nama rune yang dipilih dari dropdown (atau "").
+		cfg.sellRune = value or ""
+		logForge("Sell: batu rune dipilih -> " .. (cfg.sellRune == "" and "(kosong)" or cfg.sellRune))
 	end,
 	["Auto Load saat Teleport"] = function(on)
 		cfg.rejoinOnTeleport = on
@@ -1406,6 +1446,139 @@ local function selectRow(page, name, options, default)
 	return {Set = set, Get = function() return options[idx], idx end}
 end
 
+-- ------------------------------------------------------------
+-- DROPDOWN (menu pilihan yang benar-benar turun)
+-- ------------------------------------------------------------
+-- Berbeda dari selectRow (panah kiri/kanan), widget ini membuka daftar
+-- pilihan. Dipakai untuk memilih batu rune, yang jumlahnya bisa banyak
+-- dan namanya panjang.
+--
+-- Panel daftar dipasang di `win`, BUKAN di dalam baris. Kalau dipasang di
+-- dalam ScrollingFrame, daftarnya akan terpotong atau ikut tergulung.
+local function dropdownRow(page, name)
+	local row = rowBase(page, "TextButton")
+	row.Text = ""
+	hover(row, row, C.card, C.hover)
+
+	label(row, name, 13, C.muted, false, {
+		Position = UDim2.fromOffset(12, 0), Size = UDim2.new(0.38, -12, 1, 0),
+	})
+	local val = label(row, "-", 13, C.ink, true, {
+		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -34, 0.5, 0),
+		Size = UDim2.new(0.6, -46, 1, 0), TextXAlignment = Enum.TextXAlignment.Right,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+	local caret = label(row, "v", 12, C.muted, true, {
+		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
+		Size = UDim2.fromOffset(14, 22), TextXAlignment = Enum.TextXAlignment.Center,
+	})
+
+	local api = { options = {}, value = "", _row = row, _open = false }
+
+	-- Panel daftar. Satu panel per dropdown, dibuat sekali lalu
+	-- ditampilkan/disembunyikan.
+	local panel = new("Frame", {
+		Parent = win, Visible = false, BackgroundColor3 = C.panel,
+		Size = UDim2.fromOffset(200, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		ZIndex = 50,
+	})
+	corner(panel, 8)
+	stroke(panel, C.line, 1)
+	new("UIPadding", {
+		Parent = panel, PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6),
+		PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6),
+	})
+	local list = new("ScrollingFrame", {
+		Parent = panel, BackgroundTransparency = 1, BorderSizePixel = 0,
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 3,
+		ScrollBarImageColor3 = C.line, ZIndex = 51,
+	})
+	new("UIListLayout", {
+		Parent = list, Padding = UDim.new(0, 4),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	})
+
+	local function close()
+		panel.Visible = false
+		api._open = false
+		caret.Text = "v"
+	end
+
+	local function pick(text)
+		api.value = text or ""
+		val.Text = (api.value == "") and "-" or api.value
+		close()
+		runAction(name, api.value)
+	end
+
+	-- Susun ulang isi panel dari api.options.
+	function api.SetOptions(opts)
+		api.options = opts or {}
+		for _, ch in ipairs(list:GetChildren()) do
+			if ch:IsA("GuiButton") then ch:Destroy() end
+		end
+		if #api.options == 0 then
+			local empty = new("TextButton", {
+				Parent = list, BackgroundTransparency = 1, Text = "(kosong)",
+				Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = C.muted,
+				Size = UDim2.new(1, 0, 0, 28), TextXAlignment = Enum.TextXAlignment.Left,
+				ZIndex = 52,
+			})
+			new("UIPadding", {Parent = empty, PaddingLeft = UDim.new(0, 8)})
+			return
+		end
+		for i, text in ipairs(api.options) do
+			local btn = new("TextButton", {
+				Parent = list, LayoutOrder = i, BackgroundColor3 = C.card,
+				Text = tostring(text), Font = Enum.Font.GothamMedium, TextSize = 12,
+				TextColor3 = C.ink, TextXAlignment = Enum.TextXAlignment.Left,
+				Size = UDim2.new(1, 0, 0, 28), ZIndex = 52,
+			})
+			corner(btn, 6)
+			new("UIPadding", {Parent = btn, PaddingLeft = UDim.new(0, 8)})
+			hover(btn, btn, C.card, C.hover)
+			track(btn.MouseButton1Click:Connect(function() pick(tostring(text)) end))
+		end
+	end
+
+	function api.Set(text)
+		api.value = text or ""
+		val.Text = (api.value == "") and "-" or api.value
+	end
+
+	function api.Get() return api.value end
+
+	track(row.MouseButton1Click:Connect(function()
+		if api._open then close() return end
+
+		-- Posisi panel: tepat di bawah baris, sejajar kirinya.
+		local winPos = win.AbsolutePosition
+		local rowPos = row.AbsolutePosition
+		local rowSize = row.AbsoluteSize
+		local relY = rowPos.Y - winPos.Y + rowSize.Y + 2
+		panel.Size = UDim2.fromOffset(math.max(160, rowSize.X - 16), 0)
+		panel.Position = UDim2.fromOffset(rowPos.X - winPos.X + 8, relY)
+		-- Batasi tinggi agar tidak keluar jendela.
+		local maxH = math.max(120, win.AbsoluteSize.Y - relY - 12)
+		list.Size = UDim2.new(1, 0, 0, 0)
+		list.CanvasSize = UDim2.new()
+		panel.Visible = true
+		api._open = true
+		caret.Text = "^"
+
+		-- Bila isinya lebih tinggi dari ruang tersedia, batasi.
+		task.defer(function()
+			if not panel.Visible then return end
+			local h = math.min(panel.AbsoluteSize.Y, maxH)
+			list.Size = UDim2.fromOffset(panel.AbsoluteSize.X - 12, h - 12)
+		end)
+	end))
+
+	return api
+end
+
 -- Kartu profil: foto karakter + nama
 local function profileHeader(page)
 	rowCount[page] = rowCount[page] + 1
@@ -1569,6 +1742,86 @@ setLogText = infoRow(bStat, "Log", "-")
 
 local bRun = cardBox(pCombat, "Kontrol")
 buttonRow(bRun, "STOP DARURAT", function() arenaStop() end, true)
+
+-- ------------------------------------------------------------
+-- SELL (UI SAJA)
+-- ------------------------------------------------------------
+-- Mesin penjualan belum dipasang. Bagian ini hanya menyediakan kontrol
+-- dan mencatat pilihan pengguna ke cfg, supaya logika bisa disambungkan
+-- belakangan tanpa mengubah tata letak.
+--
+-- Kategori memakai dropdown juga, jadi menambah kategori baru (misal
+-- senjata atau material) cukup menambah satu entri di SELL_CATEGORIES.
+local bSell = cardBox(pCombat, "Sell")
+toggleRow(bSell, "Sell", "Combat", cfg.sellEnabled)
+
+local sellCatRow = dropdownRow(bSell, "Kategori Item")
+sellCatRow.SetOptions(SELL_CATEGORIES)
+sellCatRow.Set(SELL_CATEGORIES[cfg.sellCategory] or SELL_CATEGORIES[1])
+
+-- Baris pilihan batu rune, hanya tampil saat kategori "Batu Rune".
+local sellRuneRow = dropdownRow(bSell, "Batu Rune")
+sellRuneRow.SetOptions(cfg.sellRunes)
+sellRuneRow.Set(cfg.sellRune)
+
+local setSellInfo = infoRow(bSell, "Data rune", "belum dimuat")
+
+local function applySellCategoryImpl(name)
+	-- Kategori saat ini hanya satu, tetapi struktur ini menyiapkan
+	-- penambahan kategori berikutnya.
+	sellRuneRow._row.Visible = (name == "Batu Rune")
+end
+applySellCategory = applySellCategoryImpl
+applySellCategory(SELL_CATEGORIES[cfg.sellCategory] or SELL_CATEGORIES[1])
+
+-- Dropdown kategori sudah memanggil ACTION "Kategori Item", yang
+-- menerapkan visibilitas baris rune. Tidak perlu handler klik tambahan.
+
+buttonRow(bSell, "MUAT DAFTAR RUNE", function()
+	-- Membaca nama item dari Stash. Hanya NAMA, tidak ada penjualan.
+	local list = {}
+	local stash = raid.findStash and raid.findStash()
+	if stash then
+		for _, obj in ipairs(stash:GetDescendants()) do
+			if obj:IsA("TextLabel") and obj.Name == "ItemName" then
+				local nm = (obj.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+				if nm ~= "" then
+					local low = string.lower(nm)
+					if low:find("rune", 1, true) or low:find("batu", 1, true) then
+						local dup = false
+						for _, v in ipairs(list) do
+							if v == nm then dup = true break end
+						end
+						if not dup then list[#list + 1] = nm end
+					end
+				end
+			end
+		end
+	end
+	table.sort(list)
+	cfg.sellRunes = list
+	sellRuneRow.SetOptions(list)
+	if #list == 0 then
+		setSellInfo("tidak ada rune (buka Stash)")
+		logForge("Sell: tidak ada rune ditemukan di Stash")
+	else
+		setSellInfo(string.format("%d rune", #list))
+		logForge(string.format("Sell: %d rune dimuat", #list))
+	end
+end)
+
+buttonRow(bSell, "JUAL YANG DIPILIH", function()
+	if not cfg.sellEnabled then
+		logForge("Sell: aktifkan toggle Sell dulu")
+		return
+	end
+	if cfg.sellRune == "" then
+		logForge("Sell: belum ada batu rune yang dipilih")
+		return
+	end
+	logForge("Sell: UI siap, mesin penjualan belum dipasang ("
+		.. cfg.sellRune .. ")")
+end)
 
 infoRow(pSetting, "Tombol tampil/sembunyi", "RightShift")
 
@@ -3080,7 +3333,9 @@ local RAID_KEYWORDS = {
 -- Prismarine Spider, Demonic Queen Spider, Spirit Golem, Brute/Pale Oni,
 -- Hellbringer, Samurai Ape, Monk Panda. Tidak ada "asura".
 
-local raid = {
+-- `raid` sudah dideklarasikan maju di atas (dekat ACTIONS) agar tombol UI
+-- bisa memakainya. Di sini hanya mengisi tabel itu.
+raid = {
 	scanInterval = 0.4,
 	tolerance = 15,
 	maxHeightDiff = 2000,
