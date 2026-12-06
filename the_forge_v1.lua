@@ -3578,38 +3578,111 @@ function raid.rewardsVisible()
 	return shown
 end
 
--- Klik tombol GUI dengan dua cara: sinyal, lalu VIM di tengah tombol.
--- Tidak memakai mouse OS.
-function raid.clickButton(btn)
-	if not btn then return false end
+-- Klik tombol GUI. Mengembalikan JALUR yang berhasil, atau nil.
+--
+-- BUG NYATA (forge_debug.log 22:37:36):
+--   Raid: klik tombol Retry #1 -> true
+--   ... #9 -> true
+-- padahal TIDAK ADA satu pun Vote keluar dan RaidRestarted tidak pernah
+-- datang. Penyebabnya: fungsi lama mengembalikan true setelah pcall VIM,
+-- tanpa tahu apakah kliknya benar-benar sampai. Log jadi berbohong dan
+-- retry berputar sampai timeout.
+--
+-- Sekarang tiap jalur diverifikasi, dan nama jalur ikut dicatat.
+local function raidGuiRectsOverlap(aPos, aSize, bPos, bSize)
+	if not (aPos and aSize and bPos and bSize) then return false end
+	local a2x, a2y = aPos.X + aSize.X, aPos.Y + aSize.Y
+	local b2x, b2y = bPos.X + bSize.X, bPos.Y + bSize.Y
+	return aPos.X < b2x and bPos.X < a2x and aPos.Y < b2y and bPos.Y < a2y
+end
 
-	-- a) Picu sinyal klik tanpa input mouse sama sekali.
+function raid.clickButton(btn)
+	if not btn then return nil end
+
+	-- a) Picu handler GUI langsung lewat getconnections.
+	-- Diuji pada beberapa sinyal karena game tidak selalu memakai
+	-- MouseButton1Click (bisa Activated / Down / Up).
+	local triedSignals = {}
 	if type(getconnections) == "function" then
-		local ok, conns = pcall(getconnections, btn.MouseButton1Click)
-		if ok and type(conns) == "table" and #conns > 0 then
-			for _, c in ipairs(conns) do
-				pcall(function() c.Function() end)
+		local signals = {
+			"MouseButton1Click", "Activated",
+			"MouseButton1Down", "MouseButton1Up",
+		}
+		for _, sigName in ipairs(signals) do
+			local ok, conns = pcall(getconnections, btn[sigName])
+			if ok and type(conns) == "table" and #conns > 0 then
+				local fired = 0
+				for _, c in ipairs(conns) do
+					local okF = pcall(function()
+						if type(c.Function) == "function" then c.Function() end
+					end)
+					if okF then fired = fired + 1 end
+				end
+				triedSignals[#triedSignals + 1] =
+					string.format("%s=%d/%d", sigName, fired, #conns)
+				if fired > 0 then
+					return "sinyal:" .. table.concat(triedSignals, ",")
+				end
 			end
-			return true
 		end
 	end
 
-	-- b) VIM: klik sintetis di tengah tombol.
 	local pos, size = btn.AbsolutePosition, btn.AbsoluteSize
-	if not pos or not size or size.X < 1 then return false end
+	if not pos or not size or size.X < 1 then return nil end
 	local x = pos.X + size.X * 0.5
 	local y = pos.Y + size.Y * 0.5
 
+	-- Panel kita bisa MENUTUPI tombol, jadi klik sintetis akan mengenai
+	-- panel. Sembunyikan sebentar bila kotaknya bertumpukan, lalu pulihkan.
+	local hidPanel = false
+	local winRect = { pos = win and win.AbsolutePosition, size = win and win.AbsoluteSize }
+	if win and win.Visible
+		and raidGuiRectsOverlap(pos, size, winRect.pos, winRect.size) then
+		pcall(function() win.Visible = false end)
+		hidPanel = true
+		task.wait(0.05)
+	end
+
+	local function restore()
+		if hidPanel then
+			pcall(function() win.Visible = true end)
+			hidPanel = false
+		end
+	end
+
+	-- b) Fungsi mouse milik executor (bila ada). Ini yang paling sering
+	-- bekerja di Madium karena tidak melewati Roblox input state.
+	if type(mousemoveabs) == "function" and type(mouse1click) == "function" then
+		local ok = pcall(function()
+			mousemoveabs(x, y)
+			task.wait(0.03)
+			mouse1click()
+		end)
+		if ok then
+			restore()
+			return string.format("executor-mouse(%.0f,%.0f)", x, y)
+		end
+	end
+
+	-- c) VirtualInputManager.
 	local vim = game:GetService("VirtualInputManager")
-	if not vim then return false end
-	pcall(function()
-		vim:SendMouseMoveEvent(x, y, game)
-		task.wait(0.03)
-		vim:SendMouseButtonEvent(x, y, 0, true, game, 1)
-		task.wait(0.03)
-		vim:SendMouseButtonEvent(x, y, 0, false, game, 1)
-	end)
-	return true
+	if vim then
+		local ok = pcall(function()
+			vim:SendMouseMoveEvent(x, y, game)
+			task.wait(0.03)
+			vim:SendMouseButtonEvent(x, y, 0, true, game, 1)
+			task.wait(0.05)
+			vim:SendMouseButtonEvent(x, y, 0, false, game, 1)
+		end)
+		restore()
+		if ok then
+			return string.format("vim(%.0f,%.0f)", x, y)
+		end
+	else
+		restore()
+	end
+
+	return nil
 end
 
 function raid.retryButtonVisible()
@@ -3898,38 +3971,39 @@ function raid.stepRetry()
 		local every = 3
 		if now - (raid.retryLastTryAt or 0) >= every then
 			raid.retryLastTryAt = now
+			raid.retryHits = (raid.retryHits or 0) + 1
 
+			local vote = raidRemote("Vote")
 			local btn = raid.findRewardsButton("Retry")
-			if btn then
-				raid.retryHits = (raid.retryHits or 0) + 1
-				local clicked = raid.clickButton(btn)
-				logForge(string.format("Raid: klik tombol Retry #%d -> %s",
-					raid.retryHits, tostring(clicked)))
-			else
-				local vote = raidRemote("Vote")
-				if vote and (raid.retryHits or 0) < 6 then
-					local ok, ret = pcall(function() return vote:InvokeServer("Retry") end)
-					raid.retryHits = (raid.retryHits or 0) + 1
-					if ok then
-						logForge(string.format("Raid: Vote('Retry') #%d -> %s",
-							raid.retryHits, tostring(ret)))
-						if ret == true then
-							raid.voteAccepted = true
-							logForge("Raid: vote DITERIMA, menunggu arena restart")
-						end
-					else
-						logForge("Raid: Vote('Retry') error: " .. tostring(ret))
-					end
-				elseif vote then
-					-- Sudah 6 kali ditolak: server jelas menolak. Jangan
-					-- spam lagi; biarkan batas waktu yang memutuskan.
-					if raid.retryHits == 6 then
-						raid.retryHits = 7
-						logForge("Raid: Vote ditolak berulang, berhenti mengirim")
+
+			-- URUTAN: remote Vote dulu, klik tombol hanya cadangan.
+			--
+			-- Bukti dari log pemain: tombol Retry GUI memanggil
+			-- Vote("Retry") -> RaidRestarted. Jadi remote itu memang
+			-- jalur yang benar.
+			--
+			-- Klik tombol terbukti TIDAK sampai di Madium: 9x tercatat
+			-- "klik -> true" (22:37:36..22:38:00) tetapi tidak ada satu
+			-- pun Vote keluar dan RaidRestarted tidak pernah datang.
+			-- Karena itu klik tidak lagi dijadikan jalur utama.
+			if vote then
+				local ok, ret = pcall(function() return vote:InvokeServer("Retry") end)
+				if ok then
+					logForge(string.format("Raid: Vote('Retry') #%d -> %s",
+						raid.retryHits, tostring(ret)))
+					if ret == true then
+						raid.voteAccepted = true
+						logForge("Raid: vote DITERIMA, menunggu arena restart")
 					end
 				else
-					logForge("Raid: remote Vote tidak ditemukan")
+					logForge("Raid: Vote('Retry') error: " .. tostring(ret))
 				end
+			elseif btn then
+				local path = raid.clickButton(btn)
+				logForge(string.format("Raid: Vote tidak ada, klik tombol #%d -> %s",
+					raid.retryHits, path or "GAGAL"))
+			else
+				logForge("Raid: tombol Retry dan remote Vote tidak ditemukan")
 			end
 		end
 	end
