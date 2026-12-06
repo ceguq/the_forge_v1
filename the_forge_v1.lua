@@ -306,7 +306,7 @@ end
 -- HARUS didefinisikan lebih awal (sebelum UI dibangun), karena kontrol
 -- panel memakai nilai cfg sebagai nilai awal. Dulu fungsi ini baru
 -- didefinisikan di akhir file sehingga pemulihan terjadi SETELAH panel
--- jadi — akibatnya panel selalu menampilkan default dan pilihanmu
+-- jadi — akibatnya panel selalu menampilkan default dan pilihanmu
 -- seolah hilang setelah teleport.
 function persist.restoreSettings(st)
 	if not st then return end
@@ -1710,7 +1710,7 @@ buttonRow(pSetting, "Unload UI", unload, true)
 end -- tutup do: isi halaman + monitor
 
 -- ============================================================
--- MESIN ARENA — diadaptasi dari engine Kill Asura `orvix.lua`
+-- MESIN ARENA — diadaptasi dari engine Kill Asura `orvix.lua`
 -- Mulai aktif saat karakter SUDAH di dalam arena Asura.
 -- ============================================================
 
@@ -2081,7 +2081,7 @@ end
 -- kali dipanggil. Di The Forge, PlayerGui berisi ratusan/ribuan elemen
 -- (announcement, backpack, hotbar, boss bar, dsb). Fungsi ini dipanggil
 -- 4x/detik oleh serangan, jadi pemindaian besar itu berulang terus dan
--- membuat frame tersendat — persis "lag saat membunuh mob".
+-- membuat frame tersendat — persis "lag saat membunuh mob".
 --
 -- Sekarang hasil pemindaian di-cache 2 detik. Titik klik jarang berubah,
 -- jadi tidak perlu dihitung ulang tiap ayunan.
@@ -3010,7 +3010,7 @@ end
 
 
 -- ============================================================
--- RAID ENGINE — siklus wave berbasis mob
+-- RAID ENGINE — siklus wave berbasis mob
 -- ------------------------------------------------------------
 -- Alur yang diminta:
 --   1. Di arena raid, pindai mob terdekat.
@@ -3193,7 +3193,7 @@ end
 -- ------------------------------------------------------------
 -- RUTE MASUK RAID
 -- ------------------------------------------------------------
--- Sumber: raid/ALUR_MASUK_RAID.md — sudah diuji dan berhasil.
+-- Sumber: raid/ALUR_MASUK_RAID.md — sudah diuji dan berhasil.
 --
 -- Tiga fase:
 --   checkpoint : RequestTeleport("Raids")   -> tiba di (200.87, 82.39, -622.09)
@@ -3454,7 +3454,7 @@ end
 -- menebak remote RaidService.RF.Vote yang belum terbukti ada.
 --
 -- Pencarian dibatasi ke RaidRewards saja, TIDAK menelusuri seluruh
--- PlayerGui — PlayerGui The Forge berisi ratusan elemen dan menelusuri
+-- PlayerGui — PlayerGui The Forge berisi ratusan elemen dan menelusuri
 -- semuanya tiap tick adalah penyebab lag.
 function raid.findRewardsButton(name)
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
@@ -3470,20 +3470,112 @@ function raid.findRewardsButton(name)
 	if inner then frame = inner end
 
 	local btn = frame:FindFirstChild(name, true)
-	if btn and btn:IsA("GuiButton") then return btn end
+	if btn and btn:IsA("GuiButton") and raid.guiShown(btn) then return btn end
 
 	-- Cadangan: telusuri hanya di dalam RaidRewards.
+	-- Tombol harus benar-benar TAMPIL. Tanpa syarat ini, tombol sisa dari
+	-- raid sebelumnya (tersembunyi) terbaca seolah layar hasil muncul.
 	for _, obj in ipairs(rewards:GetDescendants()) do
-		if obj:IsA("GuiButton") and obj.Name == name then return obj end
+		if obj:IsA("GuiButton") and obj.Name == name and raid.guiShown(obj) then
+			return obj
+		end
 	end
 	return nil
 end
 
--- Apakah layar hadiah raid masih tampil? Dasar untuk menentukan berhasil.
+-- Rantai Visible/Enabled dari sebuah Instance sampai ke atas.
+--
+-- RaidRewards di game TETAP ADA di PlayerGui walau layarnya tertutup:
+-- game membuatnya sekali lalu menyembunyikan lewat Visible/Enabled.
+-- Karena itu keberadaan objek BUKAN bukti layar tampil.
+--
+-- Bukti bug nyata (forge_debug.log):
+--   21:14:59  Raid: mulai bertarung
+--   21:14:59  Raid: layar hasil muncul, retry dalam 24s
+-- Deteksi terjadi pada detik yang sama dengan mulai bertarung, jadi yang
+-- terdeteksi hanya sisa objek GUI, bukan layar hasil yang sungguhan.
+function raid.guiShown(obj)
+	if not obj then return false end
+	local node = obj
+	while node and node ~= game do
+		local okV, v = pcall(function() return node.Visible end)
+		if okV and v == false then return false end
+		local okE, e = pcall(function() return node.Enabled end)
+		if okE and e == false then return false end
+		node = node.Parent
+	end
+	return true
+end
+
+-- Ada elemen yang benar-benar tampil dan punya ukuran di dalam layar?
+-- Anak dari parent yang disembunyikan TETAP melaporkan Visible = true,
+-- jadi rantai ancestor harus diperiksa untuk tiap kandidat.
+function raid.hasShownChild(root)
+	for _, obj in ipairs(root:GetDescendants()) do
+		if obj:IsA("GuiObject") and obj.Visible and raid.guiShown(obj) then
+			local s = obj.AbsoluteSize
+			if s and s.X > 4 and s.Y > 4 then return true end
+		end
+	end
+	return false
+end
+
+-- Apakah layar hadiah raid SEDANG TAMPIL? Dasar untuk menentukan selesai.
 function raid.rewardsVisible()
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
 	if not pg then return false end
-	return pg:FindFirstChild("RaidRewards", true) ~= nil
+
+	local rw = pg:FindFirstChild("RaidRewards", true)
+	if not rw then return false end
+
+	local shown = false
+	if raid.guiShown(rw) then
+		-- Tanda tangan murah: perubahan Visible di tingkat atas layar
+		-- membatalkan cache. Tanpa ini, cache bisa menjawab "tampil"
+		-- untuk layar yang baru saja disembunyikan.
+		local sig = 0
+		local node = rw
+		local depth = 0
+		while node and node ~= pg and depth < 4 do
+			local okV, v = pcall(function() return node.Visible end)
+			local okE, e = pcall(function() return node.Enabled end)
+			if okV and v == false then sig = sig + 1 end
+			if okE and e == false then sig = sig + 2 end
+			node = node.Parent
+			depth = depth + 1
+		end
+
+		local now = os.clock()
+		if raid.rewardsShown == nil
+			or raid.rewardsShownSig ~= sig
+			or now - (raid.rewardsShownAt or 0) >= 0.25 then
+			raid.rewardsShownAt = now
+			raid.rewardsShownSig = sig
+			raid.rewardsShown = raid.hasShownChild(rw)
+		end
+		shown = raid.rewardsShown == true
+	end
+
+	-- Diagnosa sekali per 30 detik: bedakan "tidak ada" dari "ada tapi
+	-- tersembunyi". Tanpa ini mustahil tahu dari log mana yang terjadi.
+	local now = os.clock()
+	if now - (raid.rewardsDiagAt or 0) >= 30 then
+		raid.rewardsDiagAt = now
+		local chain = {}
+		local node = rw
+		while node and node ~= game and #chain < 6 do
+			local okV, v = pcall(function() return node.Visible end)
+			local okE, e = pcall(function() return node.Enabled end)
+			chain[#chain + 1] = string.format("%s[%s V=%s E=%s]",
+				tostring(node.Name), tostring(node.ClassName),
+				(okV and tostring(v) or "-"), (okE and tostring(e) or "-"))
+			node = node.Parent
+		end
+		logForge(string.format("Diagnosa RaidRewards: tampil=%s rantai=%s",
+			tostring(shown), table.concat(chain, " < ")))
+	end
+
+	return shown
 end
 
 -- Klik tombol GUI dengan dua cara: sinyal, lalu VIM di tengah tombol.
@@ -3707,6 +3799,13 @@ function raid.beginRetry(reason)
 	raid.retryClicked = false
 	raid.retrySentAt = 0
 	raid.retryGoneAt = nil
+	-- WAJIB direset. Tanpa ini, siklus raid kedua mewarisi voteAccepted
+	-- dari siklus sebelumnya, menganggap vote sudah diterima, lalu tidak
+	-- pernah mengirim vote sama sekali.
+	raid.voteAccepted = false
+	raid.retryLastTryAt = 0
+	raid.retryHits = 0
+	raid.retrySignals.restarted = false
 
 	pcall(raid.hookRetrySignals)
 	setStatus(string.format("Raid %s, tunggu reward %.0fs",
@@ -3736,6 +3835,15 @@ function raid.stepRetry()
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local alive = hum and hum.Health > 0
 		local rewardsGone = not raid.rewardsVisible()
+
+		-- RaidRestarted adalah bukti server, bukan tebakan layar. Kalau
+		-- sinyal ini masuk, retry pasti berhasil walau UI belum sempat
+		-- menutup. Menunggu layar hilang saja bisa menggantung selamanya.
+		if raid.retrySignals.restarted then
+			raid.retryPhase = "done"
+			logForge("Raid: RaidRestarted diterima, entry ulang berhasil")
+			return "retried"
+		end
 
 		if raid.retrySignals.restarted and alive and rewardsGone then
 			raid.retryPhase = "done"
@@ -3775,41 +3883,53 @@ function raid.stepRetry()
 		return "retried"
 	end
 
-	-- Kirim vote. CUKUP SEKALI bila diterima.
+	-- Kirim retry. DUA jalur, tombol GUI DIDAHULUKAN.
 	--
-	-- Bukti dari game (forge_debug.log):
-	--   Vote('Retry') #1 -> true     <- diterima
-	--   Vote('Retry') #2 -> false    <- ditolak karena sudah vote
-	--   ... semua false
+	-- Bukti dari log pemain: tombol GUI Retry-lah yang memicu Vote dengan
+	-- benar:
+	--   13:43:33  KLIK: RaidRewards > Mainframe > Frame > Retry
+	--   13:43:33  OUT Vote [RemoteFunction] "Retry"
+	--   13:43:36  IN  RaidRestarted
 	--
-	-- Jadi `true` adalah TANDA BERHASIL. Vote kedua dan seterusnya justru
-	-- ditolak. Versi lama tetap mengulang lalu menyimpulkan "gagal" ketika
-	-- layar tidak hilang, padahal vote sudah masuk.
-	--
-	-- Sekarang: kirim sekali. Bila hasilnya true, anggap sukses dan jangan
-	-- kirim lagi. Hanya kirim ulang bila hasil pertama false.
+	-- Memanggil remote Vote langsung TERBUKTI ditolak terus (17x false
+	-- berturut-turut di forge_debug.log). Jadi klik tombol dulu; remote
+	-- hanya cadangan bila tombol tidak ditemukan.
 	if not raid.voteAccepted then
-		local every = 1.5
+		local every = 3
 		if now - (raid.retryLastTryAt or 0) >= every then
 			raid.retryLastTryAt = now
 
-			local vote = raidRemote("Vote")
-			if vote then
-				local ok, ret = pcall(function() return vote:InvokeServer("Retry") end)
+			local btn = raid.findRewardsButton("Retry")
+			if btn then
 				raid.retryHits = (raid.retryHits or 0) + 1
-				if ok then
-					logForge(string.format("Raid: Vote('Retry') #%d -> %s",
-						raid.retryHits, tostring(ret)))
-					-- true = diterima server. Ini sukses.
-					if ret == true then
-						raid.voteAccepted = true
-						logForge("Raid: vote DITERIMA, menunggu arena restart")
+				local clicked = raid.clickButton(btn)
+				logForge(string.format("Raid: klik tombol Retry #%d -> %s",
+					raid.retryHits, tostring(clicked)))
+			else
+				local vote = raidRemote("Vote")
+				if vote and (raid.retryHits or 0) < 6 then
+					local ok, ret = pcall(function() return vote:InvokeServer("Retry") end)
+					raid.retryHits = (raid.retryHits or 0) + 1
+					if ok then
+						logForge(string.format("Raid: Vote('Retry') #%d -> %s",
+							raid.retryHits, tostring(ret)))
+						if ret == true then
+							raid.voteAccepted = true
+							logForge("Raid: vote DITERIMA, menunggu arena restart")
+						end
+					else
+						logForge("Raid: Vote('Retry') error: " .. tostring(ret))
+					end
+				elseif vote then
+					-- Sudah 6 kali ditolak: server jelas menolak. Jangan
+					-- spam lagi; biarkan batas waktu yang memutuskan.
+					if raid.retryHits == 6 then
+						raid.retryHits = 7
+						logForge("Raid: Vote ditolak berulang, berhenti mengirim")
 					end
 				else
-					logForge("Raid: Vote('Retry') error: " .. tostring(ret))
+					logForge("Raid: remote Vote tidak ditemukan")
 				end
-			else
-				logForge("Raid: remote Vote tidak ditemukan")
 			end
 		end
 	end
@@ -3936,7 +4056,7 @@ end
 --   Workspace.Living  (tempat mob/bos biasanya)
 --   Workspace         (anak langsung, untuk kasus mob di root)
 -- Bila tidak ditemukan, baru jatuh ke pemindaian penuh sebagai upaya
--- terakhir — dan itu pun dibatasi maksimal sekali tiap 2 detik.
+-- terakhir — dan itu pun dibatasi maksimal sekali tiap 2 detik.
 raid.mobFolders = { "Living", "Mobs", "Mob", "Enemies", "Monsters" }
 raid.lastFullScanAt = 0
 -- ---------- PEMBACA WAVE DARI GAME ----------
@@ -4318,115 +4438,157 @@ function raidStart()
 			or "Diagnosa: remote ToolActivated TIDAK ADA")
 	end)
 
-	-- Pembaca tiket berjalan terus selama Raid aktif.
+	-- Pembaca tiket HANYA untuk Auto Raid.
 	--
-	-- Game hanya membuat slot item untuk tab inventory yang sedang dibuka.
-	-- Karena itu tiket bisa tidak terbaca bila Stash tertutup. Daripada
-	-- menebak, script memperingatkan dan terus mencoba; begitu kamu
-	-- membuka Stash, nilainya langsung terbaca tanpa start ulang.
+	-- Raid Biasa tidak boleh membaca tiket sama sekali (desain: scan,
+	-- bunuh, retry saja). Membacanya tidak berbahaya, tetapi memisahkan
+	-- jalur membuat kedua mode mudah dibuktikan berbeda.
 	raid.tiket = nil
-	task.spawn(function()
-		local warned = false
-		while raid.running and raid.token == myToken do
-			local n, why = raid.readTicket()
-			if n then
-				raid.tiket = n
-				raid.tiketAt = os.clock()
-				logForge(string.format("Tiket: %d / %d", n, cfg.targetTiket or 7))
-				if setTiketText then
-					setTiketText(string.format("%d / %d", n, cfg.targetTiket or 7))
+	if cfg.autoRaid then
+		task.spawn(function()
+			local warned = false
+			while raid.running and raid.token == myToken do
+				local n = raid.readTicket()
+				if n then
+					raid.tiket = n
+					raid.tiketAt = os.clock()
+					logForge(string.format("Tiket: %d / %d", n, cfg.targetTiket or 7))
+					if setTiketText then
+						setTiketText(string.format("%d / %d", n, cfg.targetTiket or 7))
+					end
+					warned = false
+				else
+					raid.tiket = nil
+					if setTiketText then setTiketText("BUKA STASH") end
+					if not warned then
+						warned = true
+						logForge("Tiket: TIDAK TERBACA. Buka menu inventory (Stash), "
+							.. "lalu pilih tab yang memuat Raid Ticket. "
+							.. "Script akan membaca ulang otomatis.")
+						setStatus("Buka menu inventory (Stash) untuk membaca tiket")
+					end
 				end
-				warned = false
-			else
-				raid.tiket = nil
-				if setTiketText then setTiketText("BUKA STASH") end
-				if not warned then
-					warned = true
-					logForge("Tiket: TIDAK TERBACA. Buka menu inventory (Stash), "
-						.. "lalu pilih tab yang memuat Raid Ticket. "
-						.. "Script akan membaca ulang otomatis.")
-					setStatus("Buka menu inventory (Stash) untuk membaca tiket")
-				end
+				task.wait(3)
 			end
-			task.wait(3)
-		end
-	end)
+		end)
+	end
 
 	-- Simpan mode + antrekan script agar setelah pindah place
 	-- (raid/guild/pulau) UI dan mesin muncul lagi sendiri.
 	pcall(persist.save, "raid")
 	pcall(persist.queueRejoin)
 
-	-- ------------------------------------------------------------
-	-- RUTE MASUK ARENA (hanya bila belum di dalam arena)
-	-- ------------------------------------------------------------
-	-- Kalau bos/mob sudah terlihat, karakter sudah di arena: lewati rute.
-	-- Kalau belum, jalankan checkpoint -> portal -> CreateParty/SetTier/
-	-- Activate, lalu tunggu server memindahkan ke arena.
-	task.spawn(function()
-		task.wait(1)
-		if not raid.running or raid.token ~= myToken then return end
-
-		-- ------------------------------------------------------------
-		-- SUDAH DI ARENA? Cek PLACE, bukan mob.
-		-- ------------------------------------------------------------
-		-- Logika yang benar: kalau karakter sudah di place arena raid,
-		-- langsung bertarung. Mob bisa belum spawn, jadi menebak dari
-		-- "mob terlihat" salah — rute teleport akan diulang padahal
-		-- karakter sudah di arena.
-		if raid.inRaidPlace() then
-			logForge("Raid: sudah di place arena, lewati rute masuk")
-			raid.entryPhase = "selesai"
-			return
-		end
-
-		local root = getRoot()
-		local bossHere = root and raid.findMob(root.Position, cfg.scanRadius)
-
-		if bossHere then
-			logForge("Raid: mob terlihat, lewati rute masuk")
-			raid.entryPhase = "selesai"
-			return
-		end
-
-		raid.entryToken = raid.entryToken + 1
-		local entryTok = raid.entryToken
-
-		local res = raid.entryFlow(entryTok)
-		if not raid.running or raid.token ~= myToken then return end
-
-		if res == "ok" then
-			-- Server akan memindahkan karakter ke arena. Beri waktu.
-			-- Penanda tiba: place berubah ATAU mob terlihat.
-			logForge("Raid: menunggu teleport ke arena...")
-			local waited = 0
-			while waited < 25 and raid.running and raid.token == myToken do
+	if not cfg.autoRaid then
+		-- Raid Biasa: murni pindai + serang + retry. TIDAK ada teleport,
+		-- portal, CreateParty, cek place, atau baca tiket. Rute masuk
+		-- DILEWATI TOTAL; gerbang langsung dibuka.
+		--
+		-- Konsekuensinya karakter harus SUDAH di arena. Kalau dinyalakan
+		-- di pulau, ia hanya standby memindai — bukan teleport. Itu memang
+		-- perilaku yang diminta.
+		raid.entryPhase = "selesai"
+		raid.entryDone = true
+		raid.battleAt = 0
+		logForge("Raid Biasa: rute masuk dilewati, langsung pindai & serang")
+		setPhase("RAID_MULAI")
+	else
+		-- Auto Raid: berangkat HANYA bila tiket >= target, KECUALI
+		-- karakter sudah berada di place arena (tiket sudah terpakai
+		-- untuk masuk, jadi tinggal bertarung).
+		--
+		-- Kelayakan dicek ULANG tiap 3 detik, bukan sekali. Bila tiket
+		-- masih kurang, script TIDAK teleport: pemain membuka Stash,
+		-- menunggu tiket bertambah, dan begitu cukup raid berangkat
+		-- sendiri tanpa start ulang.
+		task.spawn(function()
+			local lastLog = nil
+			while raid.running and raid.token == myToken do
 				if raid.inRaidPlace() then
-					logForge("Raid: tiba di place arena, mulai bertarung")
+					logForge("Auto Raid: sudah di place arena, langsung bertarung")
+					raid.entryPhase = "selesai"
 					return
 				end
-				local r2 = getRoot()
-				if r2 and raid.findMob(r2.Position, cfg.scanRadius) then
-					logForge("Raid: mob terlihat, mulai bertarung")
-					return
+
+				local tiket = raid.tiket
+				local target = tonumber(cfg.targetTiket) or 7
+
+				if tiket == nil then
+					if lastLog ~= "tunggu" then
+						lastLog = "tunggu"
+						logForge("Auto Raid: menunggu tiket terbaca (buka Stash)")
+					end
+					setStatus("Auto Raid: menunggu tiket terbaca")
+				elseif tiket < target then
+					if lastLog ~= tiket then
+						lastLog = tiket
+						logForge(string.format(
+							"Auto Raid: tiket %d < %d, TIDAK berangkat",
+							tiket, target))
+					end
+					setStatus(string.format(
+						"Auto Raid: tiket %d/%d, butuh %d", tiket, target, target))
+				else
+					logForge(string.format(
+						"Auto Raid: tiket %d >= %d, berangkat", tiket, target))
+					break
 				end
-				task.wait(0.5)
-				waited = waited + 0.5
+				task.wait(3)
 			end
-			if waited >= 25 then
-				logForge("Raid: arena tidak terdeteksi setelah 25 detik")
-				setStatus("Raid: arena tidak terdeteksi")
+			if not raid.running or raid.token ~= myToken then return end
+
+			-- ------------------------------------------------------------
+			-- RUTE MASUK ARENA
+			-- ------------------------------------------------------------
+			-- Checkpoint -> portal -> CreateParty/SetTier/Activate, lalu
+			-- tunggu server memindahkan karakter ke arena.
+			local root = getRoot()
+			local bossHere = root and raid.findMob(root.Position, cfg.scanRadius)
+
+			if bossHere then
+				logForge("Raid: mob terlihat, lewati rute masuk")
+				raid.entryPhase = "selesai"
+				return
 			end
-		elseif res == "cooldown" then
-			logForge("Raid: Activate ditolak (cooldown/tiket habis)")
-			setStatus("Raid: cooldown atau tiket habis")
-			raid.running = false
-		elseif res == "config" then
-			logForge("Raid: remote party tidak lengkap, berhenti")
-			setStatus("Raid: PartyService tidak siap")
-			raid.running = false
-		end
-	end)
+
+			raid.entryToken = raid.entryToken + 1
+			local entryTok = raid.entryToken
+
+			local res = raid.entryFlow(entryTok)
+			if not raid.running or raid.token ~= myToken then return end
+
+			if res == "ok" then
+				-- Server akan memindahkan karakter ke arena. Beri waktu.
+				-- Penanda tiba: place berubah ATAU mob terlihat.
+				logForge("Raid: menunggu teleport ke arena...")
+				local waited = 0
+				while waited < 25 and raid.running and raid.token == myToken do
+					if raid.inRaidPlace() then
+						logForge("Raid: tiba di place arena, mulai bertarung")
+						return
+					end
+					local r2 = getRoot()
+					if r2 and raid.findMob(r2.Position, cfg.scanRadius) then
+						logForge("Raid: mob terlihat, mulai bertarung")
+						return
+					end
+					task.wait(0.5)
+					waited = waited + 0.5
+				end
+				if waited >= 25 then
+					logForge("Raid: arena tidak terdeteksi setelah 25 detik")
+					setStatus("Raid: arena tidak terdeteksi")
+				end
+			elseif res == "cooldown" then
+				logForge("Raid: Activate ditolak (cooldown/tiket habis)")
+				setStatus("Raid: cooldown atau tiket habis")
+				raid.running = false
+			elseif res == "config" then
+				logForge("Raid: remote party tidak lengkap, berhenti")
+				setStatus("Raid: PartyService tidak siap")
+				raid.running = false
+			end
+		end)
+	end
 
 	task.spawn(function()
 		local lastLogged = nil
@@ -4440,18 +4602,26 @@ function raidStart()
 					logForge("Raid retry error: " .. tostring(res))
 				elseif res == "retried" then
 					-- Vote diterima. Server memindahkan pemain ke arena baru.
-									raid.target = nil
+					raid.target = nil
 					raid.attacking = false
-									raid.lastSearchAt = 0
+					raid.lastSearchAt = 0
 					raid.retryPhase = "idle"
 					raid.voteAccepted = false
 					raid.retryGoneAt = nil
 					raid.retryHits = 0
-									-- Karakter butuh waktu hidup lagi setelah teleport.
+					-- Karakter butuh waktu hidup lagi setelah teleport.
 					raid.retryCooldownAt = os.clock() + 10
-					-- Tutup gerbang lagi selama tenggang.
-					raid.entryDone = false
 					raid.battleAt = raid.retryCooldownAt
+					-- Tutup gerbang lagi selama tenggang, KECUALI Raid Biasa.
+					-- Raid Biasa tidak punya rute masuk untuk membuka gerbang;
+					-- menutupnya membuat raid berhenti permanen setelah retry
+					-- bila mob belum spawn.
+					if not cfg.autoRaid then
+						raid.entryDone = true
+						raid.entryPhase = "selesai"
+					else
+						raid.entryDone = false
+					end
 					setPhase("RAID_MULAI")
 					logForge("Raid: siklus baru setelah retry diterima")
 				elseif res == "exhausted" then
@@ -4689,7 +4859,7 @@ pcall(persist.queueRejoin)
 -- Bug yang pernah terjadi: auto-resume selalu menyalakan mode terakhir.
 -- Kalau pemain sebelumnya memakai Asura, setiap reload akan menyalakan
 -- Asura lagi. Akibatnya tombol Raid selalu ditolak ("Asura masih
--- berjalan") dan log menampilkan "Gagal mencapai portal" berulang —
+-- berjalan") dan log menampilkan "Gagal mencapai portal" berulang —
 -- padahal pemain sedang menyalakan Raid.
 --
 -- Default sekarang: hanya pulihkan pengaturan, jangan nyalakan mesin.
