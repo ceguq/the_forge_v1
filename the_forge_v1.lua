@@ -350,7 +350,7 @@ end
 -- HARUS didefinisikan lebih awal (sebelum UI dibangun), karena kontrol
 -- panel memakai nilai cfg sebagai nilai awal. Dulu fungsi ini baru
 -- didefinisikan di akhir file sehingga pemulihan terjadi SETELAH panel
--- jadi â€”Â akibatnya panel selalu menampilkan default dan pilihanmu
+-- jadi ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬ÂÃƒâ€šÃ‚Â akibatnya panel selalu menampilkan default dan pilihanmu
 -- seolah hilang setelah teleport.
 function persist.restoreSettings(st)
 	if not st then return end
@@ -1045,6 +1045,14 @@ ICONS.mine = function(parent)
 	return {Frame = f, SetColor = set}
 end
 
+-- Ikon jual: koin bertumpuk (dua lingkaran) di atas alas.
+ICONS.sell = function(parent)
+	local f, part, set = iconBase(parent)
+	part({Position = UDim2.fromOffset(2, 3), Size = UDim2.fromOffset(13, 5)}, 3)
+	part({Position = UDim2.fromOffset(2, 9), Size = UDim2.fromOffset(13, 5)}, 3)
+	return {Frame = f, SetColor = set}
+end
+
 ICONS.setting = function(parent)
 	local f, part, set = iconBase(parent)
 	local ys = {1, 6, 11}
@@ -1124,7 +1132,8 @@ addNav("Profil", "profil", 1)
 groupLabel(navFrame, "Features", 2)
 addNav("General", "general", 3)
 addNav("Combat", "combat", 4)
-addNav("Setting", "setting", 5)
+addNav("Sell", "sell", 5)
+addNav("Setting", "setting", 6)
 
 -- Tombol lipat sidebar
 local collapseBtn = new("TextButton", {
@@ -1447,20 +1456,20 @@ local function selectRow(page, name, options, default)
 end
 
 -- ------------------------------------------------------------
--- PEMILIH MODAL (untuk daftar pilihan yang panjang)
 -- ------------------------------------------------------------
--- Riwayat bug nyata dari dua percobaan sebelumnya (screenshot pemain):
---   1. Panel dipasang di `win`  -> meleset menimpa kartu KONTROL.
---   2. Panel dipasang di `gui` dengan koordinat layar -> tetap terlihat
---      melayang di atas kartu lain, karena baris berada di dalam
---      ScrollingFrame: posisi baris bisa berubah saat digulir, dan
---      koordinat layar tidak mengikuti isi halaman yang tergulir.
+-- DROPDOWN INLINE (mekar di dalam baris)
+-- ------------------------------------------------------------
+-- Riwayat: dua percobaan sebelumnya gagal.
+--   1. Panel di `win`  -> meleset, menimpa kartu KONTROL.
+--   2. Panel di `gui`  -> tetap melayang, karena baris ada di dalam
+--      ScrollingFrame sehingga koordinat layar tidak mengikuti scroll.
+--   3. Modal terpusat   -> bukan yang diminta; pemain ingin dropdown.
 --
--- Daripada mengejar posisi baris (rapuh, bergantung scroll/layout), daftar
--- pilihan ditampilkan sebagai MODAL TERPUSAT di layar. Modal selalu
--- berada di tengah, tidak bergantung posisi baris, dan tidak menimpa
--- sesuatu secara tidak sengaja. Ini pola yang sama dipakai forgescript
--- untuk menu panjang.
+-- Solusi yang tidak mungkin salah posisi: dropdown MEKAR DI DALAM baris.
+-- Baris berubah dari tinggi 40 menjadi kartu yang memuat header + daftar
+-- opsi. Karena masih elemen yang sama di dalam UIListLayout, baris di
+-- bawahnya otomatis terdorong turun. Tidak ada koordinat layar, tidak ada
+-- lapisan mengambang, tidak ada yang bisa menimpa kartu lain.
 local dropdownOpen = nil
 
 local function closeAllDropdowns()
@@ -1471,131 +1480,130 @@ local function closeAllDropdowns()
 	end
 end
 
-local function modalPicker(title, options, current, onPick)
-	-- Latar gelap: klik di sini menutup modal.
-	local shade = new("TextButton", {
-		Parent = gui, Text = "", BackgroundColor3 = Color3.fromRGB(0, 0, 0),
-		BackgroundTransparency = 0.45, Size = UDim2.fromScale(1, 1),
-		ZIndex = 300,
-	})
-
-	local vp2 = viewport()
-	local w = math.min(320, math.max(220, (vp2 and vp2.X or 400) - 80))
-	local rows = math.max(1, #options)
-	local listH = math.min(rows * 34, 260)
-	local h = listH + 78
-
-	local box = new("Frame", {
-		Parent = shade, AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.fromOffset(w, h),
-		BackgroundColor3 = C.panel, ZIndex = 301,
-	})
-	corner(box, 12)
-	stroke(box, C.line, 1)
-	new("UIPadding", {
-		Parent = box, PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
-		PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10),
-	})
-
-	label(box, string.upper(title), 10, C.muted, true, {
-		Size = UDim2.new(1, 0, 0, 16), ZIndex = 302,
-	})
-
-	local closeBtn = new("TextButton", {
-		Parent = box, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0),
-		Size = UDim2.fromOffset(20, 20), BackgroundTransparency = 1, Text = "x",
-		Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = C.muted,
-		ZIndex = 303,
-	})
-
-	local listFrame = new("ScrollingFrame", {
-		Parent = box, Position = UDim2.fromOffset(0, 26),
-		Size = UDim2.fromOffset(w - 20, listH), BackgroundTransparency = 1,
-		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-		ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 3,
-		ScrollBarImageColor3 = C.line, ZIndex = 302,
-	})
-	new("UIListLayout", {
-		Parent = listFrame, Padding = UDim.new(0, 4),
-		SortOrder = Enum.SortOrder.LayoutOrder,
-	})
-
-	local function close()
-		shade:Destroy()
-		if dropdownOpen == close then dropdownOpen = nil end
-	end
-
-	for i, text in ipairs(options) do
-		local isCurrent = (tostring(text) == tostring(current))
-		local btn = new("TextButton", {
-			Parent = listFrame, LayoutOrder = i,
-			BackgroundColor3 = isCurrent and C.hover or C.card,
-			Text = tostring(text), Font = isCurrent and Enum.Font.GothamBold or Enum.Font.GothamMedium,
-			TextSize = 12, TextColor3 = isCurrent and C.accent or C.ink,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			Size = UDim2.new(1, 0, 0, 30), ZIndex = 303,
-		})
-		corner(btn, 6)
-		new("UIPadding", {Parent = btn, PaddingLeft = UDim.new(0, 8)})
-		hover(btn, btn, isCurrent and C.hover or C.card, C.hover)
-		track(btn.MouseButton1Click:Connect(function()
-			close()
-			onPick(tostring(text))
-		end))
-	end
-
-	if #options == 0 then
-		label(listFrame, "(kosong)", 12, C.muted, false, {
-			Size = UDim2.new(1, 0, 0, 28), ZIndex = 303,
-		})
-	end
-
-	track(closeBtn.MouseButton1Click:Connect(close))
-	track(shade.MouseButton1Click:Connect(function()
-		-- Klik di luar kotak menutup modal.
-		close()
-	end))
-
-	dropdownOpen = close
-	return close
-end
-
--- Baris dropdown: tampil seperti baris biasa, tetapi membuka modal.
 local function dropdownRow(page, name, onOpen)
-	local row = rowBase(page, "TextButton")
-	row.Text = ""
-	hover(row, row, C.card, C.hover)
+	-- Wadah yang ikut membesar mengikuti isi.
+	rowCount[page] = (rowCount[page] or 0) + 1
+	local box = new("Frame", {
+		Parent = page, LayoutOrder = rowCount[page],
+		BackgroundColor3 = C.card, Size = UDim2.new(1, 0, 0, 40),
+		AutomaticSize = Enum.AutomaticSize.Y, ClipsDescendants = true,
+	})
+	corner(box, 8)
+	new("UIListLayout", {
+		Parent = box, Padding = UDim.new(0, 0),
+		SortOrder = Enum.SortOrder.LayoutOrder, FillDirection = Enum.FillDirection.Vertical,
+	})
 
-	label(row, name, 13, C.muted, false, {
+	-- Header: bagian yang selalu terlihat dan bisa diklik.
+	local head = new("TextButton", {
+		Parent = box, LayoutOrder = 1, BackgroundTransparency = 1, Text = "",
+		Size = UDim2.new(1, 0, 0, 40),
+	})
+	hover(head, box, C.card, C.hover)
+	label(head, name, 13, C.muted, false, {
 		Position = UDim2.fromOffset(12, 0), Size = UDim2.new(0.38, -12, 1, 0),
 	})
-	local val = label(row, "-", 13, C.ink, true, {
+	local val = label(head, "-", 13, C.ink, true, {
 		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -34, 0.5, 0),
 		Size = UDim2.new(0.6, -46, 1, 0), TextXAlignment = Enum.TextXAlignment.Right,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 	})
-	label(row, "v", 12, C.muted, true, {
+	local caret = label(head, "v", 12, C.muted, true, {
 		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
 		Size = UDim2.fromOffset(14, 22), TextXAlignment = Enum.TextXAlignment.Center,
 	})
 
-	local api = { options = {}, value = "", _row = row }
+	-- Wadah daftar: disembunyikan saat tertutup, jadi tidak ikut dihitung
+	-- AutomaticSize.
+	local listWrap = new("Frame", {
+		Parent = box, LayoutOrder = 2, Visible = false,
+		BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+	})
+	new("UIPadding", {
+		Parent = listWrap, PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6),
+		PaddingBottom = UDim.new(0, 6),
+	})
+	local list = new("ScrollingFrame", {
+		Parent = listWrap, BackgroundTransparency = 1, BorderSizePixel = 0,
+		Size = UDim2.new(1, 0, 0, 28), CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 3,
+		ScrollBarImageColor3 = C.line,
+	})
+	new("UIListLayout", {
+		Parent = list, Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder,
+	})
+
+	local api = { options = {}, value = "", _row = box, _list = list }
 
 	local function setValue(text)
 		api.value = text or ""
 		val.Text = (api.value == "") and "-" or api.value
 	end
 
-	function api.SetOptions(opts)
-		api.options = opts or {}
+	local function close()
+		listWrap.Visible = false
+		list.Size = UDim2.new(1, 0, 0, 28)
+		-- Tinggi eksplisit, TIDAK bergantung AutomaticSize. Ini membuat
+		-- tinggi baris pasti: 40 saat tertutup, 40 + tinggi daftar saat
+		-- terbuka. Baris di bawahnya terdorong turun karena UIListLayout.
+		box.Size = UDim2.new(1, 0, 0, 40)
+		caret.Text = "v"
+		if dropdownOpen == close then dropdownOpen = nil end
 	end
 
-	function api.Set(text) setValue(text) end
+	function api.SetOptions(opts)
+		api.options = opts or {}
+		local kids = list:GetChildren()
+		for _, ch in ipairs(kids) do
+			if ch:IsA("GuiButton") then ch:Destroy() end
+		end
+
+		if #api.options == 0 then
+			local empty = new("TextButton", {
+				Parent = list, BackgroundTransparency = 1, Text = "(kosong)",
+				Font = Enum.Font.GothamMedium, TextSize = 12,
+				TextColor3 = C.muted, Size = UDim2.new(1, 0, 0, 26),
+				TextXAlignment = Enum.TextXAlignment.Left,
+			})
+			new("UIPadding", {Parent = empty, PaddingLeft = UDim.new(0, 8)})
+			return
+		end
+
+		for i, text in ipairs(api.options) do
+			local isCurrent = (tostring(text) == tostring(api.value))
+			local btn = new("TextButton", {
+				Parent = list, LayoutOrder = i,
+				BackgroundColor3 = isCurrent and C.hover or C.panel,
+				Text = tostring(text),
+				Font = isCurrent and Enum.Font.GothamBold or Enum.Font.GothamMedium,
+				TextSize = 12, TextColor3 = isCurrent and C.accent or C.ink,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				Size = UDim2.new(1, 0, 0, 26),
+			})
+			corner(btn, 6)
+			new("UIPadding", {Parent = btn, PaddingLeft = UDim.new(0, 8)})
+			hover(btn, btn, isCurrent and C.hover or C.panel, C.hover)
+			track(btn.MouseButton1Click:Connect(function()
+				setValue(tostring(text))
+				close()
+				-- Susun ulang penanda "aktif" mengikuti pilihan baru.
+				api.SetOptions(api.options)
+				runAction(name, api.value)
+			end))
+		end
+	end
+
+	function api.Set(text)
+		setValue(text)
+		if api.options then api.SetOptions(api.options) end
+	end
 
 	function api.Get() return api.value end
 
-	track(row.MouseButton1Click:Connect(function()
+	track(head.MouseButton1Click:Connect(function()
+		if listWrap.Visible then close() return end
 		closeAllDropdowns()
 
 		if onOpen then
@@ -1609,10 +1617,16 @@ local function dropdownRow(page, name, onOpen)
 			return
 		end
 
-		modalPicker(name, api.options, api.value, function(text)
-			setValue(text)
-			runAction(name, text)
-		end)
+		-- Tinggi daftar mengikuti jumlah opsi, dibatasi agar tidak
+		-- memanjang melebihi jendela.
+		local shown = math.min(#api.options, 8)
+		local listH = shown * 30
+		list.Size = UDim2.new(1, 0, 0, listH)
+		list.CanvasSize = UDim2.new(0, 0, 0, #api.options * 30)
+		listWrap.Visible = true
+		box.Size = UDim2.new(1, 0, 0, 40 + listH + 6)
+		dropdownOpen = close
+		caret.Text = "^"
 	end))
 
 	return api
@@ -1681,6 +1695,7 @@ do
 local pProfil  = newPage("Profil")
 local pGeneral = newPage("General")
 local pCombat  = newPage("Combat")
+local pSell    = newPage("Sell")
 local pSetting = newPage("Setting")
 
 local execName = "Unknown"
@@ -1783,16 +1798,13 @@ local bRun = cardBox(pCombat, "Kontrol")
 buttonRow(bRun, "STOP DARURAT", function() arenaStop() end, true)
 
 -- ------------------------------------------------------------
--- SELL (UI SAJA)
+-- HALAMAN SELL
 -- ------------------------------------------------------------
--- Mesin penjualan belum dipasang. Bagian ini hanya menyediakan kontrol
+-- Mesin penjualan belum dipasang. Halaman ini hanya menyediakan kontrol
 -- dan mencatat pilihan pengguna ke cfg, supaya logika bisa disambungkan
 -- belakangan tanpa mengubah tata letak.
---
--- Kategori memakai dropdown juga, jadi menambah kategori baru (misal
--- senjata atau material) cukup menambah satu entri di SELL_CATEGORIES.
-local bSell = cardBox(pCombat, "Sell")
-toggleRow(bSell, "Sell", "Combat", cfg.sellEnabled)
+local bSell = cardBox(pSell, "Sell")
+toggleRow(bSell, "Sell", "Sell", cfg.sellEnabled)
 
 -- Membaca nama item dari Stash. Hanya NAMA, tidak ada penjualan.
 local function loadRuneNames()
@@ -1819,8 +1831,10 @@ local function loadRuneNames()
 	return out
 end
 
--- Deklarasi maju: dipakai closure onOpen di bawah, didefinisikan setelah
--- baris info dibuat. Tanpa ini closure akan menulis ke variabel global.
+-- Deklarasi maju SEKALI. Closure dropdown di bawah menulis ke variabel
+-- ini; baris info-nya dibuat setelah dropdown agar urutannya rapi
+-- (kategori -> batu rune -> data). Versi lama mendeklarasikan ulang
+-- dengan `local` kedua sehingga closure menulis ke fungsi kosong.
 local setSellInfo = function() end
 
 local sellCatRow = dropdownRow(bSell, "Kategori Item")
@@ -1844,7 +1858,7 @@ end)
 sellRuneRow.SetOptions(cfg.sellRunes)
 sellRuneRow.Set(cfg.sellRune)
 
-local setSellInfo = infoRow(bSell, "Data rune", "belum dimuat")
+setSellInfo = infoRow(bSell, "Data rune", "belum dimuat")
 
 local function applySellCategoryImpl(name)
 	-- Kategori saat ini hanya satu, tetapi struktur ini menyiapkan
@@ -1853,9 +1867,6 @@ local function applySellCategoryImpl(name)
 end
 applySellCategory = applySellCategoryImpl
 applySellCategory(SELL_CATEGORIES[cfg.sellCategory] or SELL_CATEGORIES[1])
-
--- Dropdown kategori sudah memanggil ACTION "Kategori Item", yang
--- menerapkan visibilitas baris rune. Tidak perlu handler klik tambahan.
 
 buttonRow(bSell, "MUAT DAFTAR RUNE", function()
 	local list = loadRuneNames()
@@ -2054,7 +2065,7 @@ buttonRow(pSetting, "Unload UI", unload, true)
 end -- tutup do: isi halaman + monitor
 
 -- ============================================================
--- MESIN ARENA â€”Â diadaptasi dari engine Kill Asura `orvix.lua`
+-- MESIN ARENA ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬ÂÃƒâ€šÃ‚Â diadaptasi dari engine Kill Asura `orvix.lua`
 -- Mulai aktif saat karakter SUDAH di dalam arena Asura.
 -- ============================================================
 
@@ -2425,7 +2436,7 @@ end
 -- kali dipanggil. Di The Forge, PlayerGui berisi ratusan/ribuan elemen
 -- (announcement, backpack, hotbar, boss bar, dsb). Fungsi ini dipanggil
 -- 4x/detik oleh serangan, jadi pemindaian besar itu berulang terus dan
--- membuat frame tersendat â€”Â persis "lag saat membunuh mob".
+-- membuat frame tersendat ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬ÂÃƒâ€šÃ‚Â persis "lag saat membunuh mob".
 --
 -- Sekarang hasil pemindaian di-cache 2 detik. Titik klik jarang berubah,
 -- jadi tidak perlu dihitung ulang tiap ayunan.
@@ -3354,7 +3365,7 @@ end
 
 
 -- ============================================================
--- RAID ENGINE â€”Â siklus wave berbasis mob
+-- RAID ENGINE ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬ÂÃƒâ€šÃ‚Â siklus wave berbasis mob
 -- ------------------------------------------------------------
 -- Alur yang diminta:
 --   1. Di arena raid, pindai mob terdekat.
@@ -3561,7 +3572,7 @@ end
 -- ------------------------------------------------------------
 -- RUTE MASUK RAID
 -- ------------------------------------------------------------
--- Sumber: raid/ALUR_MASUK_RAID.md â€”Â sudah diuji dan berhasil.
+-- Sumber: raid/ALUR_MASUK_RAID.md ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬ÂÃƒâ€šÃ‚Â sudah diuji dan berhasil.
 --
 -- Tiga fase:
 --   checkpoint : RequestTeleport("Raids")   -> tiba di (200.87, 82.39, -622.09)
@@ -3619,7 +3630,7 @@ end
 --
 -- PENTING: arena Asura berada di PLACE YANG SAMA dengan pulau utama.
 -- Bukti dari log pemain 00:21:10: saat bos Asura fase 2 masih hidup,
--- Stash berhasil terbaca "7/7" â€” menu itu hanya ada di pulau. Artinya
+-- Stash berhasil terbaca "7/7" ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â menu itu hanya ada di pulau. Artinya
 -- PlaceId TIDAK cukup untuk membedakan pulau dan arena Asura.
 --
 -- JARAK KE PORTAL JUGA TIDAK BISA DIPAKAI.
@@ -3903,7 +3914,7 @@ end
 -- menebak remote RaidService.RF.Vote yang belum terbukti ada.
 --
 -- Pencarian dibatasi ke RaidRewards saja, TIDAK menelusuri seluruh
--- PlayerGui â€”Â PlayerGui The Forge berisi ratusan elemen dan menelusuri
+-- PlayerGui ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬ÂÃƒâ€šÃ‚Â PlayerGui The Forge berisi ratusan elemen dan menelusuri
 -- semuanya tiap tick adalah penyebab lag.
 function raid.findRewardsButton(name)
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
@@ -4724,7 +4735,7 @@ end
 --   Workspace.Living  (tempat mob/bos biasanya)
 --   Workspace         (anak langsung, untuk kasus mob di root)
 -- Bila tidak ditemukan, baru jatuh ke pemindaian penuh sebagai upaya
--- terakhir â€”Â dan itu pun dibatasi maksimal sekali tiap 2 detik.
+-- terakhir ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬ÂÃƒâ€šÃ‚Â dan itu pun dibatasi maksimal sekali tiap 2 detik.
 raid.mobFolders = { "Living", "Mobs", "Mob", "Enemies", "Monsters" }
 raid.lastFullScanAt = 0
 -- ---------- PEMBACA WAVE DARI GAME ----------
@@ -5198,7 +5209,7 @@ function raidStart()
 		-- DILEWATI TOTAL; gerbang langsung dibuka.
 		--
 		-- Konsekuensinya karakter harus SUDAH di arena. Kalau dinyalakan
-		-- di pulau, ia hanya standby memindai â€” bukan teleport. Itu memang
+		-- di pulau, ia hanya standby memindai ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â bukan teleport. Itu memang
 		-- perilaku yang diminta.
 		raid.entryPhase = "selesai"
 		raid.entryDone = true
@@ -5752,7 +5763,7 @@ pcall(persist.queueRejoin)
 -- Bug yang pernah terjadi: auto-resume selalu menyalakan mode terakhir.
 -- Kalau pemain sebelumnya memakai Asura, setiap reload akan menyalakan
 -- Asura lagi. Akibatnya tombol Raid selalu ditolak ("Asura masih
--- berjalan") dan log menampilkan "Gagal mencapai portal" berulang â€”Â
+-- berjalan") dan log menampilkan "Gagal mencapai portal" berulang ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬ÂÃƒâ€šÃ‚Â
 -- padahal pemain sedang menyalakan Raid.
 --
 -- Default sekarang: hanya pulihkan pengaturan, jangan nyalakan mesin.
