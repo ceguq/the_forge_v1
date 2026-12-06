@@ -3304,28 +3304,72 @@ end
 -- Stash berhasil terbaca "7/7" — menu itu hanya ada di pulau. Artinya
 -- PlaceId TIDAK cukup untuk membedakan pulau dan arena Asura.
 --
--- Pembeda yang benar adalah JARAK ke portal Asura, heuristik yang sama
--- yang dipakai mesin Asura (RETURN_MAX_DISTANCE).
-function raid.inAsuraArena()
+-- JARAK KE PORTAL JUGA TIDAK BISA DIPAKAI.
+-- Log pemain 01:08:44: karakter duduk di pulau, tetapi script melaporkan
+--   "Tiket: di luar pulau/arena, nilai tidak diketahui"
+-- karena jarak ke portal Asura (90.762, 128.2, 226.069) melebihi ambang
+-- 600 stud. Area pulau sendiri membentang lebih jauh dari itu, sehingga
+-- ambang ini salah dan memblokir seluruh siklus.
+--
+-- Pembeda yang benar: BOS ASURA YANG HIDUP. Bos itu hanya ada saat
+-- karakter benar-benar berada di arena Asura, dan nama serta ukuran
+-- healthnya sudah dikenal (Asura's Incarnate, >= 5000 HP).
+function raid.asuraBossAlive(radius)
 	local root = getRoot()
 	if not root then return false end
+
+	-- Pemindaian workspace itu mahal dan fungsi ini dipanggil berkala
+	-- (loop tiket + gerbang Auto Raid). Cache 1 detik sudah cukup:
+	-- perpindahan place tidak terjadi dalam hitungan milidetik.
+	local now = os.clock()
+	if raid.asuraAliveCache ~= nil and now - (raid.asuraAliveAt or 0) < 1 then
+		return raid.asuraAliveCache, raid.asuraAliveObj
+	end
+
+	local r = radius or 2000
+	local found, foundObj = false, nil
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("Model") and obj ~= LocalPlayer.Character then
+			local name = string.lower(obj.Name)
+			if name:find("asura", 1, true) or name:find("incarnate", 1, true) then
+				local hum = obj:FindFirstChildOfClass("Humanoid")
+				local part = obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChild("Head")
+				if hum and part and hum.Health > 0
+					and hum.MaxHealth >= 5000
+					and (root.Position - part.Position).Magnitude <= r then
+					found, foundObj = true, obj
+					break
+				end
+			end
+		end
+	end
+
+	raid.asuraAliveAt = now
+	raid.asuraAliveCache = found
+	raid.asuraAliveObj = foundObj
+	return found, foundObj
+end
+
+function raid.inAsuraArena()
 	if raid.inRaidPlace() then return false end
-	-- Jarak ke portal Asura besar saat karakter berada di arena.
-	return (root.Position - PORTAL_POS).Magnitude > RETURN_MAX_DISTANCE
+	return (raid.asuraBossAlive()) == true
 end
 
 -- Apakah karakter berada di PULAU UTAMA?
 --
--- Auto Raid hanya boleh berangkat dari pulau. Tanpa cek ini, saat tiket
--- terbaca cukup padahal karakter masih di arena Asura, script menyangka
--- "sudah di arena raid" lalu langsung bertarung di tempat yang salah.
+-- Auto Raid hanya boleh berangkat dari pulau. Syaratnya:
+--   1. PlaceId sama dengan place pulau.
+--   2. Tidak ada bos Asura hidup (kalau ada, kita di arena Asura).
+--
+-- Sengaja TIDAK memakai jarak ke portal: area pulau jauh lebih luas dari
+-- ambang jarak mana pun yang aman, dan salah tebak di sini menghentikan
+-- seluruh siklus.
 function raid.onIsland()
 	local here = tonumber(game.PlaceId)
 	if here == nil then return false end
 	if raid.inRaidPlace() then return false end
 	local island = tonumber(raid.islandPlaceId)
 	if island ~= nil and here ~= island then return false end
-	-- Place sama dengan pulau, tetapi bisa saja masih di arena Asura.
 	return not raid.inAsuraArena()
 end
 
@@ -4891,15 +4935,17 @@ function raidStart()
 						break
 					end
 					-- Bukan di pulau (mis. arena Asura): tiket sudah cukup,
-					-- jadi tidak perlu farm lagi, tapi juga tidak boleh
-					-- berangkat. Tunggu pulang.
-					if raid.farming then
-						pcall(raid.stopFarmAsura)
-						logForge("Auto Raid: tiket cukup, farm dihentikan; menunggu pulang")
-					end
+					-- tapi belum boleh berangkat.
+					--
+					-- JANGAN mematikan farm di sini. Bukti log 00:21:10:
+					-- "Farm Asura: dihentikan" terjadi saat bos fase 2
+					-- masih hidup, sehingga Asura tidak pernah mati dan
+					-- karakter tidak pernah pulang. Biarkan siklus Asura
+					-- selesai sendiri (bos mati -> karakter kembali ke
+					-- pulau), baru kita berangkat.
 					if lastLog ~= "pulang" then
 						lastLog = "pulang"
-						logForge("Auto Raid: menunggu kembali ke pulau sebelum berangkat")
+						logForge("Auto Raid: tiket cukup, menunggu pulang ke pulau sebelum berangkat")
 					end
 					setStatus("Auto Raid: menunggu pulang ke pulau")
 					task.wait(3)
