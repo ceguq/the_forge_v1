@@ -4438,37 +4438,62 @@ function raidStart()
 			or "Diagnosa: remote ToolActivated TIDAK ADA")
 	end)
 
-	-- Pembaca tiket HANYA untuk Auto Raid.
+	-- Pembaca tiket HANYA untuk Auto Raid, dan HANYA di luar arena.
 	--
 	-- Raid Biasa tidak boleh membaca tiket sama sekali (desain: scan,
 	-- bunuh, retry saja). Membacanya tidak berbahaya, tetapi memisahkan
 	-- jalur membuat kedua mode mudah dibuktikan berbeda.
+	--
+	-- Di dalam place arena, tiket TIDAK dibaca:
+	--   * Retry di arena otomatis memotong tiket di server, jadi angka
+	--     yang dibaca hanya akan kedaluwarsa.
+	--   * Menu Stash tertutup saat bertarung, jadi pembacaan pasti gagal
+	--     dan hanya membanjiri log dengan "TIDAK TERBACA".
+	-- Tiket dibaca lagi begitu karakter kembali ke pulau utama.
 	raid.tiket = nil
 	if cfg.autoRaid then
 		task.spawn(function()
 			local warned = false
+			local inArenaLogged = false
 			while raid.running and raid.token == myToken do
-				local n = raid.readTicket()
-				if n then
-					raid.tiket = n
-					raid.tiketAt = os.clock()
-					logForge(string.format("Tiket: %d / %d", n, cfg.targetTiket or 7))
-					if setTiketText then
-						setTiketText(string.format("%d / %d", n, cfg.targetTiket or 7))
-					end
-					warned = false
-				else
+				if raid.inRaidPlace() then
+					-- Di arena: berhenti membaca, cukup pantau place.
 					raid.tiket = nil
-					if setTiketText then setTiketText("BUKA STASH") end
-					if not warned then
-						warned = true
-						logForge("Tiket: TIDAK TERBACA. Buka menu inventory (Stash), "
-							.. "lalu pilih tab yang memuat Raid Ticket. "
-							.. "Script akan membaca ulang otomatis.")
-						setStatus("Buka menu inventory (Stash) untuk membaca tiket")
+					if setTiketText then setTiketText("DI ARENA") end
+					if not inArenaLogged then
+						inArenaLogged = true
+						warned = false
+						logForge("Tiket: di arena, pembacaan dihentikan "
+							.. "(retry memotong tiket otomatis)")
 					end
+					task.wait(3)
+				else
+					if inArenaLogged then
+						inArenaLogged = false
+						logForge("Tiket: kembali di luar arena, baca ulang")
+					end
+					local n = raid.readTicket()
+					if n then
+						raid.tiket = n
+						raid.tiketAt = os.clock()
+						logForge(string.format("Tiket: %d / %d", n, cfg.targetTiket or 7))
+						if setTiketText then
+							setTiketText(string.format("%d / %d", n, cfg.targetTiket or 7))
+						end
+						warned = false
+					else
+						raid.tiket = nil
+						if setTiketText then setTiketText("BUKA STASH") end
+						if not warned then
+							warned = true
+							logForge("Tiket: TIDAK TERBACA. Buka menu inventory (Stash), "
+								.. "lalu pilih tab yang memuat Raid Ticket. "
+								.. "Script akan membaca ulang otomatis.")
+							setStatus("Buka menu inventory (Stash) untuk membaca tiket")
+						end
+					end
+					task.wait(3)
 				end
-				task.wait(3)
 			end
 		end)
 	end
