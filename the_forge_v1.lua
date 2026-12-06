@@ -350,7 +350,7 @@ end
 -- HARUS didefinisikan lebih awal (sebelum UI dibangun), karena kontrol
 -- panel memakai nilai cfg sebagai nilai awal. Dulu fungsi ini baru
 -- didefinisikan di akhir file sehingga pemulihan terjadi SETELAH panel
--- jadi â€”Ã¢â‚¬Å¡Ã‚Â¬â€”Ã‚Ã¢â‚¬Å¡Ãƒâ€šÃ‚ akibatnya panel selalu menampilkan default dan pilihanmu
+-- jadi Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€šÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€š akibatnya panel selalu menampilkan default dan pilihanmu
 -- seolah hilang setelah teleport.
 function persist.restoreSettings(st)
 	if not st then return end
@@ -2065,7 +2065,7 @@ buttonRow(pSetting, "Unload UI", unload, true)
 end -- tutup do: isi halaman + monitor
 
 -- ============================================================
--- MESIN ARENA â€”Ã¢â‚¬Å¡Ã‚Â¬â€”Ã‚Ã¢â‚¬Å¡Ãƒâ€šÃ‚ diadaptasi dari engine Kill Asura `orvix.lua`
+-- MESIN ARENA Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€šÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€š diadaptasi dari engine Kill Asura `orvix.lua`
 -- Mulai aktif saat karakter SUDAH di dalam arena Asura.
 -- ============================================================
 
@@ -2436,7 +2436,7 @@ end
 -- kali dipanggil. Di The Forge, PlayerGui berisi ratusan/ribuan elemen
 -- (announcement, backpack, hotbar, boss bar, dsb). Fungsi ini dipanggil
 -- 4x/detik oleh serangan, jadi pemindaian besar itu berulang terus dan
--- membuat frame tersendat â€”Ã¢â‚¬Å¡Ã‚Â¬â€”Ã‚Ã¢â‚¬Å¡Ãƒâ€šÃ‚ persis "lag saat membunuh mob".
+-- membuat frame tersendat Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€šÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€š persis "lag saat membunuh mob".
 --
 -- Sekarang hasil pemindaian di-cache 2 detik. Titik klik jarang berubah,
 -- jadi tidak perlu dihitung ulang tiap ayunan.
@@ -3407,7 +3407,7 @@ end
 
 
 -- ============================================================
--- RAID ENGINE â€”Ã¢â‚¬Å¡Ã‚Â¬â€”Ã‚Ã¢â‚¬Å¡Ãƒâ€šÃ‚ siklus wave berbasis mob
+-- RAID ENGINE Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€šÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€š siklus wave berbasis mob
 -- ------------------------------------------------------------
 -- Alur yang diminta:
 --   1. Di arena raid, pindai mob terdekat.
@@ -3614,7 +3614,7 @@ end
 -- ------------------------------------------------------------
 -- RUTE MASUK RAID
 -- ------------------------------------------------------------
--- Sumber: raid/ALUR_MASUK_RAID.md â€”Ã¢â‚¬Å¡Ã‚Â¬â€”Ã‚Ã¢â‚¬Å¡Ãƒâ€šÃ‚ sudah diuji dan berhasil.
+-- Sumber: raid/ALUR_MASUK_RAID.md Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€šÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€š sudah diuji dan berhasil.
 --
 -- Tiga fase:
 --   checkpoint : RequestTeleport("Raids")   -> tiba di (200.87, 82.39, -622.09)
@@ -3672,7 +3672,7 @@ end
 --
 -- PENTING: arena Asura berada di PLACE YANG SAMA dengan pulau utama.
 -- Bukti dari log pemain 00:21:10: saat bos Asura fase 2 masih hidup,
--- Stash berhasil terbaca "7/7" â€”Ã¢â‚¬Å¡Ã‚Â¬â€”Ã‚ menu itu hanya ada di pulau. Artinya
+-- Stash berhasil terbaca "7/7" Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€š menu itu hanya ada di pulau. Artinya
 -- PlaceId TIDAK cukup untuk membedakan pulau dan arena Asura.
 --
 -- JARAK KE PORTAL JUGA TIDAK BISA DIPAKAI.
@@ -3956,7 +3956,7 @@ end
 -- menebak remote RaidService.RF.Vote yang belum terbukti ada.
 --
 -- Pencarian dibatasi ke RaidRewards saja, TIDAK menelusuri seluruh
--- PlayerGui â€”Ã¢â‚¬Å¡Ã‚Â¬â€”Ã‚Ã¢â‚¬Å¡Ãƒâ€šÃ‚ PlayerGui The Forge berisi ratusan elemen dan menelusuri
+-- PlayerGui Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€šÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€š PlayerGui The Forge berisi ratusan elemen dan menelusuri
 -- semuanya tiap tick adalah penyebab lag.
 function raid.findRewardsButton(name)
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
@@ -4439,7 +4439,7 @@ local function flattenArgs(v, out, depth)
 end
 
 -- Ringkas isi tabel untuk log. TANPA ini, log hanya menulis "<table>"
--- sehingga isi payload tidak pernah terlihat â€” itu yang terjadi pada
+-- sehingga isi payload tidak pernah terlihat Ã¢â‚¬â€ itu yang terjadi pada
 -- log pemain: "ReplicaWrite mentah: 118, <table>, 373.128".
 local function describeValue(v, depth)
 	depth = depth or 0
@@ -4457,97 +4457,112 @@ local function describeValue(v, depth)
 	return "{" .. table.concat(parts, ", ") .. "}"
 end
 
--- Cari jumlah tiket di dalam tabel bersarang, rekursif.
+-- ------------------------------------------------------------
+-- PARSER REPLICAWRITE (format nyata dari game)
+-- ------------------------------------------------------------
+-- Bentuk payload yang TERBUKTI dari forge_debug.log:
 --
--- Payload nyata yang harus ditangani:
---   ReplicaWrite mentah: 118, <table>, 373.128
--- Jadi NAMA item dan JUMLAH-nya berada di dalam tabel, bukan sebagai
--- argumen posisional. Struktur persisnya belum diketahui, karena itu
--- pencariannya dilakukan atas KUNCI, bukan urutan.
--- Kunci jumlah yang dikenal. WAJIB dideklarasikan SEBELUM
--- deepFindTicketQty, karena fungsi itu memakainya. Versi sebelumnya
--- menaruhnya sesudah, sehingga nilainya nil dan parser error saat
--- dipakai (ketahuan dari uji payload nyata).
-local REPLICA_QTY_KEYS = { "Quantity", "Qty", "Amount", "Count", "Value", "Total" }
-
-local function deepFindTicketQty(t, depth, seen)
-	if type(t) ~= "table" or depth > 4 then return nil end
-	seen = seen or {}
-	if seen[t] then return nil end
-	seen[t] = true
-
-	-- 1. Apakah tabel INI menyebut RaidTicket?
-	local isTicket = false
-	local nums = {}
-	for k, v in pairs(t) do
-		if type(v) == "string" then
-			local s = string.lower((string.gsub(v, "[%s_]", "")))
-			if string.find(s, "raidticket", 1, true) then isTicket = true end
-		elseif type(v) == "number" then
-			-- Abaikan angka yang jelas bukan jumlah (mis. timestamp besar).
-			if v >= 0 and v < 1e6 then
-				local key = (type(k) == "string") and string.lower(k) or ""
-				nums[#nums + 1] = { key = key, val = v }
-			end
+--   ReplicaWrite mentah: 110, {1="Weapon", 2="Damage"}, 437.99
+--   ReplicaWrite mentah: 110, {1="Stamina"}, 350
+--   ReplicaWrite mentah: 109, {1="CurrentIsland"}, "Crimson Sakura Isles"
+--
+-- Jadi: (idReplica, PATH, nilai). Tabel kedua adalah JALUR kunci, bukan
+-- objek item. Nilai ada di argumen ketiga.
+--
+-- Konsekuensinya parser lama SALAH: ia mencari angka di mana saja di
+-- dalam tabel dan bisa mengambil angka yang bukan jumlah tiket. Bukti
+-- dari log: "Tiket (replica): 2/7" padahal Stash barusan 5/7.
+--
+-- Aturan baru:
+--   * Jalur dibentuk dari tabel: {1="A",2="B"} -> "A.B"
+--   * Hanya dianggap tiket bila segmen TERAKHIR jalur menyebut
+--     "RaidTicket" (mis. "Inventory.RaidTicket").
+--   * Nilainya adalah argumen setelah jalur (angka).
+local function replicaPath(t)
+	if type(t) ~= "table" then return nil end
+	local parts = {}
+	for i = 1, 32 do
+		local v = t[i]
+		if v == nil then break end
+		if type(v) == "string" or type(v) == "number" then
+			parts[#parts + 1] = tostring(v)
+		else
+			return nil
 		end
 	end
-
-	if isTicket then
-		-- Kunci jumlah yang eksplisit menang.
-		for _, want in ipairs(REPLICA_QTY_KEYS) do
-			for _, n in ipairs(nums) do
-				if n.key == string.lower(want) then
-					return math.floor(n.val)
-				end
+	-- Jalur juga bisa memakai kunci teks.
+	if #parts == 0 then
+		local keys = {}
+		for k, v in pairs(t) do
+			if (type(k) == "string" or type(k) == "number")
+				and (type(v) == "string" or type(v) == "number") then
+				keys[#keys + 1] = tostring(k) .. "=" .. tostring(v)
+			else
+				return nil
 			end
 		end
-		-- Tanpa kunci eksplisit: satu angka berarti jumlah.
-		if #nums == 1 then return math.floor(nums[1].val) end
-		-- Beberapa angka: pakai yang kuncinya menyiratkan jumlah.
-		for _, n in ipairs(nums) do
-			if n.key:find("quant", 1, true) or n.key:find("count", 1, true)
-				or n.key:find("amount", 1, true) or n.key:find("qty", 1, true) then
-				return math.floor(n.val)
-			end
-		end
+		if #keys == 0 then return nil end
+		return table.concat(keys, ".")
 	end
-
-	-- 2. Telusuri anak-anaknya.
-	for _, v in pairs(t) do
-		if type(v) == "table" then
-			local q = deepFindTicketQty(v, depth + 1, seen)
-			if q then return q end
-		end
-	end
-	return nil
+	return table.concat(parts, ".")
 end
 
--- Kembalikan jumlah tiket dari argumen ReplicaWrite, atau nil.
+-- Apakah jalur ini menunjuk RaidTicket, dan bila ada angka di belakang
+-- segmen terakhir?
 --
--- Dua bentuk yang ditangani:
---   1. Posisional (dari log nyata): 1, 10, "RaidTicket", 6
---   2. Tabel: {ItemName="RaidTicket", Quantity=6}
---
--- Bentuk tabel TIDAK BOLEH mengandalkan urutan hasil pairs(), karena
--- urutannya acak. Karena itu pasangan nama+jumlah dicari lewat kunci
--- yang dikenal lebih dulu, baru jatuh ke mode posisional.
+--   "RaidTicket"            -> ya, tanpa angka
+--   "Inventory.RaidTicket"  -> ya, tanpa angka
+--   "RaidTicket.6"          -> ya, dengan angka 6 (jumlahnya di jalur)
+--   "Weapon.Damage"         -> bukan
+local function pathTicketValue(path)
+	if not path then return nil end
+	local segs = {}
+	for s in string.gmatch(path, "[^%.]+") do segs[#segs + 1] = s end
+	if #segs == 0 then return nil end
+
+	-- Cari segmen terakhir yang BUKAN angka.
+	local nameIdx
+	for i = #segs, 1, -1 do
+		if not tonumber(segs[i]) then nameIdx = i break end
+	end
+	if not nameIdx then return nil end
+
+	local nm = string.lower((string.gsub(segs[nameIdx], "[%s_]", "")))
+	if not string.find(nm, "raidticket", 1, true) then return nil end
+
+	-- Angka setelah nama = jumlah.
+	for i = nameIdx + 1, #segs do
+		local n = tonumber(segs[i])
+		if n then return math.floor(n) end
+	end
+	return false -- cocok, tetapi jumlahnya bukan di jalur
+end
+
 function raid.parseTicketReplica(...)
 	if select("#", ...) == 0 then return nil end
 
-	-- 1. Bentuk tabel (payload nyata: 118, <table>, 373.128).
-	for i = 1, select("#", ...) do
-		local v = select(i, ...)
-		if type(v) == "table" then
-			local q = deepFindTicketQty(v, 0)
+	local args = table.pack(...)
+
+	-- Format nyata: (id, pathTable, value)
+	for i = 1, args.n do
+		local path = replicaPath(args[i])
+		if path then
+			local q = pathTicketValue(path)
 			if q then return q end
+			if q == false then
+				-- Jalur menunjuk RaidTicket; nilainya di argumen sesudahnya.
+				for j = i + 1, args.n do
+					local v = args[j]
+					if type(v) == "number" then return math.floor(v) end
+				end
+				return nil
+			end
 		end
 	end
 
-	-- 2. Bentuk posisional: 1, 10, "RaidTicket", 6
+	-- Cadangan: bentuk posisional lama 1, 10, "RaidTicket", 6
 	local flat = {}
-	for i = 1, select("#", ...) do
-		flattenArgs((select(i, ...)), flat, 0)
-	end
+	for i = 1, args.n do flattenArgs(args[i], flat, 0) end
 
 	local idx
 	for i, v in ipairs(flat) do
@@ -4558,11 +4573,9 @@ function raid.parseTicketReplica(...)
 	end
 	if not idx then return nil end
 
-	-- Angka setelah nama = jumlah.
 	for i = idx + 1, #flat do
 		if type(flat[i]) == "number" then return math.floor(flat[i]) end
 	end
-	-- Cadangan: angka sebelum nama.
 	for i = idx - 1, 1, -1 do
 		if type(flat[i]) == "number" then return math.floor(flat[i]) end
 	end
@@ -4583,18 +4596,45 @@ function raid.hookTicketFeed()
 		raid.ticketFeed.attached[obj] = true
 		local ok = pcall(function()
 			local c = obj.OnClientEvent:Connect(function(...)
-				-- Catat beberapa argumen mentah pertama supaya arti
-				-- tiap argumen bisa dipastikan dari log, bukan ditebak.
-				if raid.ticketFeed.rawLogged < 8 then
-					raid.ticketFeed.rawLogged = raid.ticketFeed.rawLogged + 1
+				local a = table.pack(...)
+				local txt
+				-- Log dibatasi, KECUALI yang menyebut tiket. Entri tiket
+				-- selalu dicatat supaya nilainya bisa diverifikasi dari
+				-- log game, bukan dari tebakan.
+				local function render()
+					if txt then return txt end
 					local parts = {}
-					for i = 1, select("#", ...) do
-						parts[#parts + 1] = describeValue((select(i, ...)), 0)
+					for i = 1, a.n do
+						parts[#parts + 1] = describeValue(a[i], 0)
 					end
-					logForge("ReplicaWrite mentah: " .. table.concat(parts, ", "))
+					txt = table.concat(parts, ", ")
+					return txt
 				end
 
-				local q = raid.parseTicketReplica(...)
+				local mentionsTicket = false
+				for i = 1, a.n do
+					local v = a[i]
+					if type(v) == "table" then
+						for _, x in pairs(v) do
+							if type(x) == "string"
+								and string.find(string.lower(x), "raidticket", 1, true) then
+								mentionsTicket = true
+							end
+						end
+					elseif type(v) == "string"
+						and string.find(string.lower(v), "raidticket", 1, true) then
+						mentionsTicket = true
+					end
+				end
+
+				if mentionsTicket then
+					logForge("ReplicaWrite TIKET: " .. render())
+				elseif raid.ticketFeed.rawLogged < 6 then
+					raid.ticketFeed.rawLogged = raid.ticketFeed.rawLogged + 1
+					logForge("ReplicaWrite mentah: " .. render())
+				end
+
+				local q = raid.parseTicketReplica(table.unpack(a, 1, a.n))
 				if q then
 					raid.ticketFeed.live = q
 					raid.ticketFeed.at = os.clock()
@@ -4703,7 +4743,7 @@ function raid.refreshTicket()
 		-- dan menaikkan cfg.tiketUsed, tetapi event ReplicaWrite baru
 		-- datang beberapa saat kemudian. Tanpa pengurangan ini, refresh
 		-- mengembalikan nilai LAMA (7) sehingga di arena tampil 7/7
-		-- padahal seharusnya 6/7 â€” persis keluhan pemain.
+		-- padahal seharusnya 6/7 Ã¢â‚¬â€ persis keluhan pemain.
 		local used = tonumber(cfg.tiketUsed) or 0
 		local val = feed.live - used
 		if val < 0 then val = 0 end
@@ -5085,7 +5125,7 @@ end
 --   Workspace.Living  (tempat mob/bos biasanya)
 --   Workspace         (anak langsung, untuk kasus mob di root)
 -- Bila tidak ditemukan, baru jatuh ke pemindaian penuh sebagai upaya
--- terakhir â€”Ã¢â‚¬Å¡Ã‚Â¬â€”Ã‚Ã¢â‚¬Å¡Ãƒâ€šÃ‚ dan itu pun dibatasi maksimal sekali tiap 2 detik.
+-- terakhir Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€šÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€š dan itu pun dibatasi maksimal sekali tiap 2 detik.
 raid.mobFolders = { "Living", "Mobs", "Mob", "Enemies", "Monsters" }
 raid.lastFullScanAt = 0
 -- ---------- PEMBACA WAVE DARI GAME ----------
@@ -5565,7 +5605,7 @@ function raidStart()
 		-- DILEWATI TOTAL; gerbang langsung dibuka.
 		--
 		-- Konsekuensinya karakter harus SUDAH di arena. Kalau dinyalakan
-		-- di pulau, ia hanya standby memindai â€”Ã¢â‚¬Å¡Ã‚Â¬â€”Ã‚ bukan teleport. Itu memang
+		-- di pulau, ia hanya standby memindai Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€š bukan teleport. Itu memang
 		-- perilaku yang diminta.
 		raid.entryPhase = "selesai"
 		raid.entryDone = true
@@ -6209,7 +6249,7 @@ pcall(persist.queueRejoin)
 -- Bug yang pernah terjadi: auto-resume selalu menyalakan mode terakhir.
 -- Kalau pemain sebelumnya memakai Asura, setiap reload akan menyalakan
 -- Asura lagi. Akibatnya tombol Raid selalu ditolak ("Asura masih
--- berjalan") dan log menampilkan "Gagal mencapai portal" berulang â€”Ã¢â‚¬Å¡Ã‚Â¬â€”Ã‚Ã¢â‚¬Å¡Ãƒâ€šÃ‚
+-- berjalan") dan log menampilkan "Gagal mencapai portal" berulang Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€šÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€š
 -- padahal pemain sedang menyalakan Raid.
 --
 -- Default sekarang: hanya pulihkan pengaturan, jangan nyalakan mesin.
