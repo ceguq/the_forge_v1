@@ -221,7 +221,6 @@ local setKillText = function() end
 local setLogText = function() end
 local setModeText = function() end
 local setTiketText = function() end
-local setWaveText = function() end
 local asuraToggleRef
 local raidToggleRef
 local setStatus = function() end
@@ -1492,7 +1491,6 @@ sliderRow(bRaid, "Target Tiket", 1, 7, 1, cfg.targetTiket, " tiket")
 local bStat = cardBox(pCombat, "Status")
 setModeText = infoRow(bStat, "Mode", "-")
 setTiketText = infoRow(bStat, "Tiket", "-")
-setWaveText = infoRow(bStat, "Wave", "-")
 setStateText = infoRow(bStat, "State", "-")
 setKillText = infoRow(bStat, "Boss defeated", "0")
 setStatusText = infoRow(bStat, "Status", "-")
@@ -2993,15 +2991,13 @@ local RAID_KEYWORDS = {
 }
 
 local raid = {
-	waveGap = 3,
 	scanInterval = 0.4,
-	maxWave = 10,
 	tolerance = 15,
 	maxHeightDiff = 2000,
 	landDist = 6,
 	tick = 1 / 30,
 
-	-- Auto retry setelah mati atau setelah menang wave terakhir.
+	-- Auto retry. Dipicu oleh LAYAR HASIL (RaidRewards), bukan wave.
 	retryTryAt = 0,      -- kapan Retry dicoba
 	retryDeadline = 0,   -- batas menunggu respons Retry
 	retryPending = false,
@@ -3012,27 +3008,13 @@ local raid = {
 	retrySentAt = 0,
 	running = false,
 	token = 0,
-	wave = 0,
 	target = nil,
 	attacking = false,
 	lastSearchAt = 0,
-	gapUntil = 0,
 	alignPos = nil,
 	alignOri = nil,
 	attach = nil,
 	noclipConn = nil,
-	-- Cache hasil pemindaian. GetDescendants() pada seluruh workspace
-	-- MAHAL dan dipanggil tiap tick (30x/detik). Ini penyebab lag saat
-	-- membunuh mob: game asli tidak selag itu, tetapi script memaksa
-	-- pemindaian penuh terus-menerus.
-	--
-	-- Sekarang mob dipindai maksimal tiap 0.4 detik, dan referensi target
-	-- dipegang terus selama masih valid (tidak dipindai ulang).
-	lastWaveReadAt = -999,
-	cachedWave = nil,
-	-- Wave berbasis mob:
-	hadMobs = false,      -- wave ini sudah pernah melihat mob?
-	waveCounted = false,  -- cadangan penanda wave
 	charsCache = nil,
 
 	-- ---------- RUTE MASUK RAID ----------
@@ -4146,86 +4128,23 @@ function raid.step(token)
 		return "dead"
 	end
 
-	-- ---------- JEDA ANTAR WAVE (DIPERIKSA PALING AWAL) ----------
-	-- Wajib diperiksa SEBELUM menghitung mob.
+	-- ---------- RAID BERAKHIR? LAYAR HASIL ADALAH PENANDA ----------
+	-- Layar RaidRewards muncul saat raid selesai, baik karena karakter mati
+	-- maupun karena semua wave habis. Itu kebenaran dari game, bukan tebakan.
 	--
-	-- BUG yang pernah terjadi: hitung mob diletakkan lebih dulu. Saat jeda
-	-- 3 detik, mob wave berikutnya sudah spawn, hadMobs kembali true, dan
-	-- log "Raid wave N dimulai" tercetak lagi dengan nomor wave lama.
-	-- Itulah sebabnya log menampilkan "wave 1 dimulai" dua kali.
-	if raid.gapUntil > 0 then
-		local left = raid.gapUntil - os.clock()
-		raid.standbyUnit(root, hum)
+	-- Karena itu wave TIDAK dihitung sama sekali. Selama ada mob, bunuh.
+	-- Begitu layar ini muncul, raid dianggap selesai dan retry dijalankan.
+	if raid.rewardsVisible() then
 		raid.stopAttack()
+		raidClearHover()
+		raid.disableNoclip()
 		raid.target = nil
-		if left <= 0 then
-			raid.gapUntil = 0
-			raid.wave = raid.wave + 1
-			raid.hadMobs = false
-			-- Log "wave N dimulai" dicetak saat mob pertama wave itu
-			-- benar-benar terlihat, bukan di sini.
-			return "scan"
+		if raid.retryPhase == "idle"
+			and os.clock() >= (raid.retryCooldownAt or 0) then
+			raid.beginRetry("layar hasil muncul")
 		end
-		setStatus(string.format("Raid standby %.1fs (wave %d/%d)",
-			left, raid.wave, raid.maxWave))
-		return "gap"
+		return "done"
 	end
-
-	-- ---------- WAVE BERBASIS JUMLAH MOB ----------
-	-- Sesuai logika yang diminta:
-	--   * pindai area, hitung mob hidup
-	--   * bila 0 (padahal sebelumnya ada) -> wave selesai
-	--   * jeda 3 detik, wave + 1, pindai lagi
-	--
-	-- Tidak lagi membaca teks "Wave N" di UI, yang sering gagal karena
-	-- labelnya beda atau belum muncul.
-	local mobCount = raid.countMobs(root.Position, cfg.scanRadius)
-
-	if mobCount > 0 then
-		-- Ada mob: catat bahwa wave ini memang punya isi.
-		-- Mob pertama berarti wave 1 dimulai.
-		if not raid.hadMobs then
-			raid.hadMobs = true
-			raid.mobsSeenThisWave = true
-			if raid.wave == 0 then
-				raid.wave = 1
-			end
-			logForge(string.format("Raid wave %d dimulai", raid.wave))
-			-- Perbarui baris Wave dan Mode di panel.
-			setWaveText(string.format("%d / %d", raid.wave, raid.maxWave))
-			setModeText(cfg.autoRaid and "AUTO RAID" or "RAID BIASA")
-		end
-	elseif raid.hadMobs then
-		-- Mob habis padahal sebelumnya ada: wave ini benar-benar selesai.
-		raid.hadMobs = false
-		logForge(string.format("Raid wave %d selesai (mob habis)", raid.wave))
-
-		-- SELESAI hanya di sini: wave terakhir harus benar-benar sudah
-		-- membunuh mob-nya.
-		--
-		-- BUG yang pernah terjadi: pengecekan `wave >= maxWave` diletakkan
-		-- SEBELUM cabang ini. Begitu wave 10 dimulai, mob-nya belum spawn,
-		-- dan kode langsung menganggap raid selesai pada detik yang sama.
-		-- Akibatnya mob terakhir tidak pernah diserang dan vote retry
-		-- ditolak server karena raid belum berakhir.
-		if raid.wave >= raid.maxWave then
-			raid.stopAttack()
-			raid.standbyUnit(root, hum)
-			raid.target = nil
-			if raid.retryPhase == "idle" then
-				raid.beginRetry("selesai wave akhir")
-			end
-			return "done"
-		end
-
-		raid.gapUntil = os.clock() + raid.waveGap
-		raid.stopAttack()
-		raid.target = nil
-	end
-
-	-- Catatan: TIDAK ada pengecekan `wave >= maxWave` di luar cabang di
-	-- atas. Wave baru dianggap selesai setelah mob-nya terbunuh.
-
 
 	-- Buang target tidak valid.
 	if raid.target then
@@ -4243,7 +4162,7 @@ function raid.step(token)
 		local found = raid.findMob(root.Position, cfg.scanRadius)
 		if found then
 			raid.target = found
-			logForge(string.format("Raid target: %s (wave %d)", found.Name, raid.wave))
+			logForge("Raid target: " .. found.Name)
 		end
 	end
 
@@ -4281,8 +4200,7 @@ function raid.step(token)
 		local dist = (root.Position - mobPos).Magnitude
 		local tolerance = math.abs(height) + raid.tolerance
 		if dist <= tolerance then
-			setStatus(string.format("Raid serang %s (wave %d/%d)",
-				raid.target.Name, raid.wave, raid.maxWave))
+			setStatus("Raid serang " .. raid.target.Name)
 			raid.startAttack()
 			return "attack"
 		end
@@ -4315,7 +4233,7 @@ function raid.step(token)
 		end)
 	end
 
-	setStatus(string.format("Raid standby (wave %d/%d)", raid.wave, raid.maxWave))
+	setStatus("Raid standby, menunggu mob")
 	return "waitmob"
 end
 
@@ -4333,13 +4251,9 @@ function raidStart()
 	raid.token = raid.token + 1
 	local myToken = raid.token
 
-	raid.wave = 0
 	raid.target = nil
 	raid.attacking = false
-	raid.gapUntil = 0
 	raid.lastSearchAt = 0
-	raid.hadMobs = false
-	raid.waveCounted = false
 	raid.retryPhase = "idle"
 	raid.retryTryAt = 0
 	raid.retryDeadline = 0
@@ -4483,17 +4397,14 @@ function raidStart()
 					logForge("Raid retry error: " .. tostring(res))
 				elseif res == "retried" then
 					-- Vote diterima. Server memindahkan pemain ke arena baru.
-					raid.wave = 0
-					raid.target = nil
+									raid.target = nil
 					raid.attacking = false
-					raid.gapUntil = 0
-					raid.lastSearchAt = 0
+									raid.lastSearchAt = 0
 					raid.retryPhase = "idle"
 					raid.voteAccepted = false
 					raid.retryGoneAt = nil
 					raid.retryHits = 0
-					raid.hadMobs = false
-					-- Karakter butuh waktu hidup lagi setelah teleport.
+									-- Karakter butuh waktu hidup lagi setelah teleport.
 					raid.retryCooldownAt = os.clock() + 10
 					-- Tutup gerbang lagi selama tenggang.
 					raid.entryDone = false
@@ -4565,9 +4476,9 @@ function raidStart()
 						logForge("Raid: karakter mati, kembali standby")
 					end
 				elseif state == "done" then
-					setStatus(string.format("Raid selesai %d wave", raid.maxWave))
+					setStatus("Raid selesai, menunggu layar hasil")
 					if lastLogged ~= "done" then
-						logForge(string.format("Raid selesai %d wave", raid.maxWave))
+						logForge("Raid selesai, menunggu layar hasil")
 					end
 				end
 				lastLogged = state
@@ -4596,7 +4507,6 @@ function raidStop()
 	raid.token = raid.token + 1
 	raid.target = nil
 	raid.attacking = false
-	raid.gapUntil = 0
 
 	-- Mode dimatikan: hapus state agar tidak dilanjutkan otomatis
 	-- setelah pindah place.
@@ -4706,7 +4616,6 @@ setOpen(true)
 -- Isi awal baris status agar tidak menampilkan "-" saat panel dibuka.
 setModeText(cfg.autoRaid and "AUTO RAID" or "RAID BIASA")
 setTiketText("-")
-setWaveText("-")
 
 -- Catat boot ini. Kalau setelah pindah place baris baru tidak muncul di
 -- forge_boot.log, berarti script memang tidak dijalankan ulang dan
