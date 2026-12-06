@@ -3051,8 +3051,27 @@ local RAID_KEYWORDS = {
 	"zombie", "delver", "bomber", "skeleton", "deathaxe", "rogue", "elite",
 	"blight", "reaper", "slime", "blazing", "crystal", "diamond", "prismarine",
 	"orc", "yeti", "cthulhu", "chuthlu", "golem", "demonic", "mountain",
-	"ape", "panda", "oni", "hellbringer", "asura", "abyssal", "watcher",
+	"ape", "panda", "oni", "hellbringer", "abyssal", "watcher",
 }
+
+-- "asura" SENGAJA TIDAK ADA di daftar di atas.
+--
+-- Bukti bug nyata (forge_debug.log):
+--   00:20:59  Transisi fase 2: MaxHealth 200000 -> 400000
+--   00:21:10  Auto Raid: tiket 7 >= 7, berangkat
+--   00:21:10  Raid: mob terlihat, lewati rute masuk
+--   00:21:13  Raid target: Asura's Incarnate54
+--
+-- Karakter masih di arena Asura; karena "asura" ada di daftar kata kunci,
+-- BOS ASURA dianggap mob raid. Rute masuk raid dilewati, farm Asura
+-- dimatikan di tengah fase 2, dan mesin raid malah menyerang bos Asura.
+-- Akibatnya Asura tidak pernah mati dan tiket tidak bertambah.
+--
+-- Nama mob raid yang benar-benar terlihat di log pemain: Zombie, Brute,
+-- EliteZombie, Delver, Blazing Slime, Axe Skeleton, Blight Pyromancer,
+-- Reaper, Diamond Spider, Crystal Golem, Elite Orc, Skeleton Pirate, Yeti,
+-- Prismarine Spider, Demonic Queen Spider, Spirit Golem, Brute/Pale Oni,
+-- Hellbringer, Samurai Ape, Monk Panda. Tidak ada "asura".
 
 local raid = {
 	scanInterval = 0.4,
@@ -3269,6 +3288,38 @@ function raid.inRaidPlace()
 	local here = tonumber(game.PlaceId)
 	local want = tonumber(cfg.raidPlaceId)
 	return here ~= nil and want ~= nil and here == want
+end
+
+-- Apakah karakter sedang di ARENA ASURA (bukan di pulau)?
+--
+-- PENTING: arena Asura berada di PLACE YANG SAMA dengan pulau utama.
+-- Bukti dari log pemain 00:21:10: saat bos Asura fase 2 masih hidup,
+-- Stash berhasil terbaca "7/7" — menu itu hanya ada di pulau. Artinya
+-- PlaceId TIDAK cukup untuk membedakan pulau dan arena Asura.
+--
+-- Pembeda yang benar adalah JARAK ke portal Asura, heuristik yang sama
+-- yang dipakai mesin Asura (RETURN_MAX_DISTANCE).
+function raid.inAsuraArena()
+	local root = getRoot()
+	if not root then return false end
+	if raid.inRaidPlace() then return false end
+	-- Jarak ke portal Asura besar saat karakter berada di arena.
+	return (root.Position - PORTAL_POS).Magnitude > RETURN_MAX_DISTANCE
+end
+
+-- Apakah karakter berada di PULAU UTAMA?
+--
+-- Auto Raid hanya boleh berangkat dari pulau. Tanpa cek ini, saat tiket
+-- terbaca cukup padahal karakter masih di arena Asura, script menyangka
+-- "sudah di arena raid" lalu langsung bertarung di tempat yang salah.
+function raid.onIsland()
+	local here = tonumber(game.PlaceId)
+	if here == nil then return false end
+	if raid.inRaidPlace() then return false end
+	local island = tonumber(raid.islandPlaceId)
+	if island ~= nil and here ~= island then return false end
+	-- Place sama dengan pulau, tetapi bisa saja masih di arena Asura.
+	return not raid.inAsuraArena()
 end
 
 function raid.distanceToPortal()
@@ -4241,6 +4292,23 @@ function raid.isDummy(name)
 		or string.find(n, "training", 1, true) ~= nil
 end
 
+-- Apakah model ini BOS ASURA, bukan mob raid?
+--
+-- Dipakai sebagai penjaga kedua selain menghapus "asura" dari daftar kata
+-- kunci: kalau suatu saat kata kunci lain tidak sengaja cocok (mis. nama
+-- "Asura's Incarnate" mengandung "incarnate"), bos tetap tidak dijadikan
+-- target raid.
+function raid.isAsuraBoss(name)
+	local n = string.lower(name or "")
+	if string.find(n, "incarnate", 1, true) then return true end
+	if string.find(n, "asura", 1, true) then
+		-- "asura" saja bisa juga nama mob raid di masa depan, jadi hanya
+		-- tolak bila ini memang bos (health besar diperiksa pemanggil).
+		return true
+	end
+	return false
+end
+
 -- Cari mob raid terdekat.
 --
 -- FIX LAG PALING BESAR: versi lama memakai workspace:GetDescendants(),
@@ -4275,9 +4343,10 @@ function raid.countMobs(rootPos, radius)
 		if not container then return end
 		for _, obj in ipairs(container:GetChildren()) do
 			if obj:IsA("Model") and obj ~= LocalPlayer.Character then
-				local hum = obj:FindFirstChildOfClass("Humanoid")
-				local part = obj:FindFirstChild("Head") or obj:FindFirstChild("HumanoidRootPart")
-				if hum and part and hum.Health > 0 and not raid.isDummy(obj.Name) then
+			local hum = obj:FindFirstChildOfClass("Humanoid")
+			local part = obj:FindFirstChild("Head") or obj:FindFirstChild("HumanoidRootPart")
+			if hum and part and hum.Health > 0 and not raid.isDummy(obj.Name)
+				and not raid.isAsuraBoss(obj.Name) then
 					local lower = string.lower(obj.Name)
 					for _, kw in ipairs(RAID_KEYWORDS) do
 						if string.find(lower, kw, 1, true) then
@@ -4356,7 +4425,8 @@ function raid.findMob(rootPos, radius)
 		if obj:IsA("Model") and obj ~= LocalPlayer.Character then
 			local hum = obj:FindFirstChildOfClass("Humanoid")
 			local part = obj:FindFirstChild("Head") or obj:FindFirstChild("HumanoidRootPart")
-			if hum and part and hum.Health > 0 and not raid.isDummy(obj.Name) then
+			if hum and part and hum.Health > 0 and not raid.isDummy(obj.Name)
+				and not raid.isAsuraBoss(obj.Name) then
 				local lower = string.lower(obj.Name)
 				local isTarget = false
 				for _, kw in ipairs(RAID_KEYWORDS) do
@@ -4752,13 +4822,49 @@ function raidStart()
 				local tiket = raid.tiket
 				local target = tonumber(cfg.targetTiket) or 7
 
-				if tiket == nil then
+				-- TIKET CUKUP: berangkat HANYA DARI PULAU.
+				--
+				-- Bukti bug nyata (forge_debug.log 00:21:10):
+				--   Tiket: riwayat pulau disimpan 7/7
+				--   Auto Raid: tiket 7 >= 7, berangkat
+				--   Raid: mob terlihat, lewati rute masuk
+				-- Padahal karakter masih di ARENA ASURA (fase 2 baru saja
+				-- mulai). Farm Asura dihentikan di tengah tarung, lalu
+				-- mesin raid menyerang bos Asura.
+				--
+				-- Karena itu saat tiket cukup:
+				--   * di pulau          -> hentikan farm, berangkat.
+				--   * di arena Asura    -> JANGAN cabut farm di tengah
+				--     tarung; tunggu sampai karakter pulang sendiri.
+				if tiket ~= nil and tiket >= target then
+					if raid.onIsland() then
+						logForge(string.format(
+							"Auto Raid: tiket %d >= %d, berangkat dari pulau",
+							tiket, target))
+						pcall(raid.stopFarmAsura)
+						break
+					end
+					-- Bukan di pulau (mis. arena Asura): tiket sudah cukup,
+					-- jadi tidak perlu farm lagi, tapi juga tidak boleh
+					-- berangkat. Tunggu pulang.
+					if raid.farming then
+						pcall(raid.stopFarmAsura)
+						logForge("Auto Raid: tiket cukup, farm dihentikan; menunggu pulang")
+					end
+					if lastLog ~= "pulang" then
+						lastLog = "pulang"
+						logForge("Auto Raid: menunggu kembali ke pulau sebelum berangkat")
+					end
+					setStatus("Auto Raid: menunggu pulang ke pulau")
+					task.wait(3)
+				elseif tiket == nil then
 					if lastLog ~= "tunggu" then
 						lastLog = "tunggu"
 						logForge("Auto Raid: menunggu tiket terbaca (buka Stash)")
 					end
 					setStatus("Auto Raid: menunggu tiket terbaca")
-				elseif tiket < target then
+					task.wait(3)
+				else
 					if lastLog ~= tiket then
 						lastLog = tiket
 						logForge(string.format(
@@ -4770,15 +4876,8 @@ function raidStart()
 					-- Tiket kurang: JANGAN cuma diam. Jalankan mesin
 					-- Asura untuk mengejar tiket, lalu cek lagi tiap 3 dtk.
 					pcall(raid.startFarmAsura)
-				else
-					logForge(string.format(
-						"Auto Raid: tiket %d >= %d, berangkat", tiket, target))
-					-- Tiket cukup: hentikan farm sebelum berangkat supaya
-					-- tidak ada dua mesin hover di karakter yang sama.
-					pcall(raid.stopFarmAsura)
-					break
+					task.wait(3)
 				end
-				task.wait(3)
 			end
 			-- Keluar dari loop (berangkat / dihentikan): farm tidak boleh
 			-- tertinggal berjalan.
@@ -4793,8 +4892,11 @@ function raidStart()
 			local root = getRoot()
 			local bossHere = root and raid.findMob(root.Position, cfg.scanRadius)
 
-			if bossHere then
-				logForge("Raid: mob terlihat, lewati rute masuk")
+			-- Lompati rute HANYA bila mob raid benar-benar terlihat DAN
+			-- kita sedang di place arena raid. Tanpa syarat place, bos
+			-- Asura yang kebetulan terdeteksi membuat rute dilewati.
+			if bossHere and raid.inRaidPlace() then
+				logForge("Raid: mob terlihat di place arena, lewati rute masuk")
 				raid.entryPhase = "selesai"
 				return
 			end
@@ -4933,12 +5035,13 @@ function raidStart()
 					task.wait(raid.tick)
 
 				elseif raid.entryPhase == "selesai" then
-					local root0 = getRoot()
-					-- Pemicu jeda: PLACE arena, bukan mob terlihat.
-					-- Mob bisa belum spawn saat baru masuk arena; menunggu
-					-- mob membuat gerbang tidak pernah terbuka.
+					-- Pemicu jeda: PLACE arena, BUKAN mob terlihat.
+					--
+					-- Memakai "mob terlihat" berbahaya: bos Asura ikut
+					-- terhitung mob (bug log 00:21:10), sehingga gerbang
+					-- terbuka di tempat yang salah. Place adalah bukti
+					-- yang tidak bisa salah.
 					local inArena = raid.inRaidPlace()
-						or (root0 and raid.findMob(root0.Position, cfg.scanRadius) ~= nil)
 
 					if inArena and raid.battleAt == 0 then
 						raid.battleAt = os.clock() + raid.entryDelay
