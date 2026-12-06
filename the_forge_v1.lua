@@ -2978,6 +2978,16 @@ local function waitCooldown(token)
 			return
 		end
 
+		-- Auto Raid: begitu tiket cukup, TIDAK ada alasan menunggu
+		-- cooldown Asura. Bukti log pemain 02:49:42: setelah Asura mati
+		-- dan tiket bertambah, script tetap "menunggu cooldown" lalu
+		-- menyerang Asura lagi, padahal seharusnya langsung berangkat
+		-- raid. Cooldown hanya relevan bila tiket masih kurang.
+		if raid and raid.farmGoalReached and raid.farmGoalReached() then
+			logForge("Cooldown dibatalkan: tiket sudah cukup untuk raid")
+			return
+		end
+
 		setStatus(string.format("Cooldown bos %d:%02d",
 			math.floor(remain / 60), remain % 60))
 		task.wait(1)
@@ -3287,6 +3297,20 @@ local function fullCycle(token)
 			local result = fightLoop(token)
 			if result == "kill" then
 				setPhase("COOLDOWN")
+				if raid and raid.readTicket and raid.onIsland and raid.onIsland() then
+					local fresh = raid.readTicket()
+					if fresh then
+						pcall(raid.rememberIslandTiket, fresh)
+						raid.tiket = fresh
+						logForge(string.format(
+							"Farm Asura: tiket setelah kill %d/%d",
+							fresh, tonumber(cfg.targetTiket) or 7))
+					end
+				end
+				if raid and raid.farmGoalReached and raid.farmGoalReached() then
+					logForge("Farm Asura: tiket cukup, tidak menunggu cooldown")
+					break
+				end
 				logForge("Kill selesai, menunggu cooldown")
 				waitCooldown(token)
 			elseif result == "fail" then
@@ -3334,6 +3358,26 @@ local function fullCycle(token)
 					local fight = fightLoop(token)
 					if fight == "kill" then
 						setPhase("COOLDOWN")
+						-- Baca ULANG tiket sebelum memutuskan apa pun.
+						-- Asura mati = tiket bertambah, dan keputusan
+						-- "farm lagi atau berangkat raid" bergantung pada
+						-- angka terbaru, bukan angka sebelum tarung.
+						if raid and raid.readTicket and raid.onIsland and raid.onIsland() then
+							local fresh = raid.readTicket()
+							if fresh then
+								pcall(raid.rememberIslandTiket, fresh)
+								raid.tiket = fresh
+								logForge(string.format(
+									"Farm Asura: tiket setelah kill %d/%d",
+									fresh, tonumber(cfg.targetTiket) or 7))
+							end
+						end
+						-- Bila tiket sudah cukup, siklus Asura berhenti di
+						-- sini: Auto Raid akan lanjut ke raid.
+						if raid and raid.farmGoalReached and raid.farmGoalReached() then
+							logForge("Farm Asura: tiket cukup, tidak menunggu cooldown")
+							break
+						end
 						logForge("Kill selesai, menunggu cooldown")
 						waitCooldown(token)
 					elseif fight == "fail" then
@@ -5625,6 +5669,35 @@ function raid.startFarmAsura()
 			end
 		end
 	end)
+end
+
+-- Apakah sasaran tiket untuk Auto Raid sudah tercapai?
+--
+-- Dipakai untuk MEMBERHENTIKAN siklus Asura lebih awal. Tanpa ini, setelah
+-- Asura mati script tetap menunggu cooldown lalu menyerang Asura lagi,
+-- padahal tiket sudah cukup: kejadian nyata di forge_debug.log
+--   02:49:42  Boss defeated, kembali ke pulau
+--   02:50:01  Portal: RequestTeleport      <- masuk Asura LAGI
+-- padahal tiket 6 -> harusnya naik lalu berangkat raid.
+--
+-- Nilainya diambil dari Stash SEGAR bila memungkinkan (kita berada di
+-- pulau, jadi Stash bisa dibaca). Bila belum terbaca, pakai riwayat.
+function raid.farmGoalReached()
+	if not cfg.autoRaid then return false end
+	local target = tonumber(cfg.targetTiket) or 7
+
+	local n = raid.tiket
+	if raid.onIsland and raid.onIsland() then
+		local fresh = raid.readTicket()
+		if fresh then
+			raid.rememberIslandTiket(fresh)
+			n = fresh
+			raid.tiket = fresh
+		end
+	end
+	if not n then n = raid.tiketNow() end
+	if not n then return false end
+	return n >= target
 end
 
 function raid.stopFarmAsura()
