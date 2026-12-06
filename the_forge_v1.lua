@@ -350,7 +350,7 @@ end
 -- HARUS didefinisikan lebih awal (sebelum UI dibangun), karena kontrol
 -- panel memakai nilai cfg sebagai nilai awal. Dulu fungsi ini baru
 -- didefinisikan di akhir file sehingga pemulihan terjadi SETELAH panel
--- jadi ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬ÂÃƒâ€šÃ‚Â akibatnya panel selalu menampilkan default dan pilihanmu
+-- jadi —â€šÂ¬—Ââ€šÃ‚Â akibatnya panel selalu menampilkan default dan pilihanmu
 -- seolah hilang setelah teleport.
 function persist.restoreSettings(st)
 	if not st then return end
@@ -2065,7 +2065,7 @@ buttonRow(pSetting, "Unload UI", unload, true)
 end -- tutup do: isi halaman + monitor
 
 -- ============================================================
--- MESIN ARENA ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬ÂÃƒâ€šÃ‚Â diadaptasi dari engine Kill Asura `orvix.lua`
+-- MESIN ARENA —â€šÂ¬—Ââ€šÃ‚Â diadaptasi dari engine Kill Asura `orvix.lua`
 -- Mulai aktif saat karakter SUDAH di dalam arena Asura.
 -- ============================================================
 
@@ -2436,7 +2436,7 @@ end
 -- kali dipanggil. Di The Forge, PlayerGui berisi ratusan/ribuan elemen
 -- (announcement, backpack, hotbar, boss bar, dsb). Fungsi ini dipanggil
 -- 4x/detik oleh serangan, jadi pemindaian besar itu berulang terus dan
--- membuat frame tersendat ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬ÂÃƒâ€šÃ‚Â persis "lag saat membunuh mob".
+-- membuat frame tersendat —â€šÂ¬—Ââ€šÃ‚Â persis "lag saat membunuh mob".
 --
 -- Sekarang hasil pemindaian di-cache 2 detik. Titik klik jarang berubah,
 -- jadi tidak perlu dihitung ulang tiap ayunan.
@@ -3407,7 +3407,7 @@ end
 
 
 -- ============================================================
--- RAID ENGINE ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬ÂÃƒâ€šÃ‚Â siklus wave berbasis mob
+-- RAID ENGINE —â€šÂ¬—Ââ€šÃ‚Â siklus wave berbasis mob
 -- ------------------------------------------------------------
 -- Alur yang diminta:
 --   1. Di arena raid, pindai mob terdekat.
@@ -3614,7 +3614,7 @@ end
 -- ------------------------------------------------------------
 -- RUTE MASUK RAID
 -- ------------------------------------------------------------
--- Sumber: raid/ALUR_MASUK_RAID.md ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬ÂÃƒâ€šÃ‚Â sudah diuji dan berhasil.
+-- Sumber: raid/ALUR_MASUK_RAID.md —â€šÂ¬—Ââ€šÃ‚Â sudah diuji dan berhasil.
 --
 -- Tiga fase:
 --   checkpoint : RequestTeleport("Raids")   -> tiba di (200.87, 82.39, -622.09)
@@ -3672,7 +3672,7 @@ end
 --
 -- PENTING: arena Asura berada di PLACE YANG SAMA dengan pulau utama.
 -- Bukti dari log pemain 00:21:10: saat bos Asura fase 2 masih hidup,
--- Stash berhasil terbaca "7/7" ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â menu itu hanya ada di pulau. Artinya
+-- Stash berhasil terbaca "7/7" —â€šÂ¬—Â menu itu hanya ada di pulau. Artinya
 -- PlaceId TIDAK cukup untuk membedakan pulau dan arena Asura.
 --
 -- JARAK KE PORTAL JUGA TIDAK BISA DIPAKAI.
@@ -3956,7 +3956,7 @@ end
 -- menebak remote RaidService.RF.Vote yang belum terbukti ada.
 --
 -- Pencarian dibatasi ke RaidRewards saja, TIDAK menelusuri seluruh
--- PlayerGui ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬ÂÃƒâ€šÃ‚Â PlayerGui The Forge berisi ratusan elemen dan menelusuri
+-- PlayerGui —â€šÂ¬—Ââ€šÃ‚Â PlayerGui The Forge berisi ratusan elemen dan menelusuri
 -- semuanya tiap tick adalah penyebab lag.
 function raid.findRewardsButton(name)
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
@@ -4439,8 +4439,81 @@ local function flattenArgs(v, out, depth)
 end
 
 -- Kembalikan jumlah tiket dari argumen ReplicaWrite, atau nil.
+--
+-- Dua bentuk yang ditangani:
+--   1. Posisional (dari log nyata): 1, 10, "RaidTicket", 6
+--   2. Tabel: {ItemName="RaidTicket", Quantity=6}
+--
+-- Bentuk tabel TIDAK BOLEH mengandalkan urutan hasil pairs(), karena
+-- urutannya acak. Karena itu pasangan nama+jumlah dicari lewat kunci
+-- yang dikenal lebih dulu, baru jatuh ke mode posisional.
+local REPLICA_QTY_KEYS = { "Quantity", "Qty", "Amount", "Count", "Value", "Total" }
+
+local function replicaTableQty(t)
+	local nameSeen = false
+	for k, v in pairs(t) do
+		if type(v) == "string" then
+			local s = string.lower((string.gsub(v, "[%s_]", "")))
+			if string.find(s, "raidticket", 1, true) then
+				nameSeen = true
+				break
+			end
+		elseif type(k) == "string" then
+			local ks = string.lower(k)
+			if (ks == "name" or ks == "itemname" or ks == "id" or ks == "item") then
+				if type(v) == "string"
+					and string.find(string.lower((string.gsub(v, "[%s_]", ""))), "raidticket", 1, true) then
+					nameSeen = true
+					break
+				end
+			end
+		end
+	end
+	if not nameSeen then return nil end
+
+	-- Cari kunci jumlah yang eksplisit.
+	for _, want in ipairs(REPLICA_QTY_KEYS) do
+		local v = t[want]
+		if type(v) == "number" then return math.floor(v) end
+		-- Kunci bisa beda kapitalisasi.
+		for k, x in pairs(t) do
+			if type(k) == "string" and string.lower(k) == string.lower(want)
+				and type(x) == "number" then
+				return math.floor(x)
+			end
+		end
+	end
+	-- Tidak ada kunci jumlah eksplisit: satu-satunya angka di tabel.
+	local only
+	for _, v in pairs(t) do
+		if type(v) == "number" then
+			if only ~= nil then return nil end
+			only = v
+		end
+	end
+	return only and math.floor(only) or nil
+end
+
 function raid.parseTicketReplica(...)
 	if select("#", ...) == 0 then return nil end
+
+	-- 1. Coba bentuk tabel dulu (lebih aman bila ada kunci jumlah).
+	for i = 1, select("#", ...) do
+		local v = select(i, ...)
+		if type(v) == "table" then
+			local q = replicaTableQty(v)
+			if q then return q end
+			-- Tabel bersarang satu level.
+			for _, inner in pairs(v) do
+				if type(inner) == "table" then
+					local q2 = replicaTableQty(inner)
+					if q2 then return q2 end
+				end
+			end
+		end
+	end
+
+	-- 2. Bentuk posisional.
 	local flat = {}
 	for i = 1, select("#", ...) do
 		flattenArgs((select(i, ...)), flat, 0)
@@ -4474,7 +4547,7 @@ function raid.hookTicketFeed()
 		-- Satu remote bisa ditemukan lewat beberapa jalur (FindFirstChild
 		-- dan GetDescendants). Tanpa penjaga ini, listener terpasang dua
 		-- kali pada objek yang sama sehingga setiap tiket diproses dua
-		-- kali — terlihat di uji sebagai dua log "listener terpasang"
+		-- kali: terlihat di uji sebagai dua log "listener terpasang"
 		-- untuk ReplicatedStorage.ReplicaWrite.
 		if raid.ticketFeed.attached[obj] then return end
 		raid.ticketFeed.attached[obj] = true
@@ -4504,19 +4577,35 @@ function raid.hookTicketFeed()
 					raid.ticketFeed.live = q
 					raid.ticketFeed.at = os.clock()
 					raid.ticketFeed.why = why
-					raid.tiket = q
-					-- Server baru saja menyebut angka sebenarnya:
-					-- jadikan riwayat dan hapus hitungan pemakaian.
-					if cfg.tiketIsland ~= q then
-						logForge(string.format("Tiket (replica): %d/%d",
-							q, tonumber(cfg.targetTiket) or 7))
+
+					-- Nilai server ini adalah angka TERBARU yang diketahui.
+					-- Jangan reset pemakaian lokal secara membabi buta:
+					-- event bisa datang TERLAMBAT, sebelum server sempat
+					-- memotong tiket untuk Activate/retry yang baru saja
+					-- dilakukan. Kalau nilainya sama dengan riwayat lama
+					-- dan masih ada pemakaian tertunda, pertahankan
+					-- pemakaian itu agar tidak kembali ke angka lama.
+					local used = tonumber(cfg.tiketUsed) or 0
+					local stale = (used > 0 and cfg.tiketIsland == q)
+
+					local shown = q
+					if stale then shown = q - used end
+					if shown < 0 then shown = 0 end
+					raid.tiket = shown
+
+					if not stale then
+						if cfg.tiketIsland ~= q then
+							logForge(string.format("Tiket (replica): %d/%d",
+								q, tonumber(cfg.targetTiket) or 7))
+						end
+						cfg.tiketIsland = q
+						cfg.tiketIslandAt = os.clock()
+						cfg.tiketAt = os.time()
+						cfg.tiketUsed = 0
 					end
-					cfg.tiketIsland = q
-					cfg.tiketIslandAt = os.clock()
-					cfg.tiketAt = os.time()
-					cfg.tiketUsed = 0
+
 					if setTiketText then
-						setTiketText(string.format("%d / %d", q,
+						setTiketText(string.format("%d / %d", raid.tiket,
 							tonumber(cfg.targetTiket) or 7))
 					end
 					pcall(persist.save, "raid")
@@ -4586,7 +4675,17 @@ function raid.refreshTicket()
 	if feed and feed.live and os.clock() - (feed.at or 0) <= 90 then
 		-- Pastikan bootstrap sudah dipasang walau nilai datang lebih awal.
 		pcall(raid.hookTicketFeed)
-		return feed.live, "replica"
+		-- KURANGI pemakaian lokal yang belum tercermin di event server.
+		--
+		-- BUG NYATA (ditemukan saat pemeriksaan): Activate memakai 1 tiket
+		-- dan menaikkan cfg.tiketUsed, tetapi event ReplicaWrite baru
+		-- datang beberapa saat kemudian. Tanpa pengurangan ini, refresh
+		-- mengembalikan nilai LAMA (7) sehingga di arena tampil 7/7
+		-- padahal seharusnya 6/7 — persis keluhan pemain.
+		local used = tonumber(cfg.tiketUsed) or 0
+		local val = feed.live - used
+		if val < 0 then val = 0 end
+		return val, "replica"
 	end
 
 	-- 2. Stash hanya di pulau.
@@ -4964,7 +5063,7 @@ end
 --   Workspace.Living  (tempat mob/bos biasanya)
 --   Workspace         (anak langsung, untuk kasus mob di root)
 -- Bila tidak ditemukan, baru jatuh ke pemindaian penuh sebagai upaya
--- terakhir ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬ÂÃƒâ€šÃ‚Â dan itu pun dibatasi maksimal sekali tiap 2 detik.
+-- terakhir —â€šÂ¬—Ââ€šÃ‚Â dan itu pun dibatasi maksimal sekali tiap 2 detik.
 raid.mobFolders = { "Living", "Mobs", "Mob", "Enemies", "Monsters" }
 raid.lastFullScanAt = 0
 -- ---------- PEMBACA WAVE DARI GAME ----------
@@ -5444,7 +5543,7 @@ function raidStart()
 		-- DILEWATI TOTAL; gerbang langsung dibuka.
 		--
 		-- Konsekuensinya karakter harus SUDAH di arena. Kalau dinyalakan
-		-- di pulau, ia hanya standby memindai ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â bukan teleport. Itu memang
+		-- di pulau, ia hanya standby memindai —â€šÂ¬—Â bukan teleport. Itu memang
 		-- perilaku yang diminta.
 		raid.entryPhase = "selesai"
 		raid.entryDone = true
@@ -5882,23 +5981,25 @@ end
 --   02:49:42  Boss defeated, kembali ke pulau
 --   02:50:01  Portal: RequestTeleport      <- masuk Asura LAGI
 --
--- Nilainya diambil dari Stash SEGAR bila memungkinkan (kita berada di
--- pulau, jadi Stash bisa dibaca). Bila belum terbaca, pakai riwayat.
+-- Nilainya diambil lewat raid.refreshTicket(), sehingga memakai sumber
+-- TERBAIK yang tersedia: ReplicaWrite bila ada, lalu Stash, lalu riwayat.
+-- Versi sebelumnya hanya membaca Stash, sehingga di arena (atau saat
+-- Stash tidak terbuka) fungsi ini buta padahal server sudah memberi angka.
 function raid.farmGoalReached()
 	if not cfg.autoRaid then return false end
 	local target = tonumber(cfg.targetTiket) or 7
 
-	local n = raid.tiket
-	if raid.onIsland and raid.onIsland() then
-		local fresh = raid.readTicket()
-		if fresh then
-			raid.rememberIslandTiket(fresh)
-			n = fresh
-			raid.tiket = fresh
-		end
-	end
-	if not n then n = raid.tiketNow() end
-	if not n then return false end
+	local n = raid.refreshTicket()
+	-- Urutan cadangan PENTING: riwayat (tiketIsland - pemakaian) lebih
+	-- dapat dipercaya daripada raid.tiket, yang bisa tertinggal dari
+	-- putaran sebelumnya. Di arena Asura tanpa replica, refreshTicket
+	-- mengembalikan nil; memakai raid.tiket di situ bisa menjawab
+	-- "belum cukup" padahal riwayat bilang cukup.
+	if n == nil then n = raid.tiketNow() end
+	if n == nil then n = raid.tiket end
+	if n == nil then return false end
+
+	raid.tiket = n
 	return n >= target
 end
 
@@ -5922,24 +6023,21 @@ function raid.waitTicketGain(before, timeout)
 	local last = before
 
 	while raid.running and os.clock() - t0 < limit do
-		if raid.onIsland and raid.onIsland() then
-			local n = raid.readTicket()
-			if n then
-				last = n
-				if not before or n > before then
-					raid.rememberIslandTiket(n)
-					raid.tiket = n
-					logForge(string.format(
-						"Farm Asura: tiket %s -> %d/%d",
-						before and tostring(before) or "?", n,
-						tonumber(cfg.targetTiket) or 7))
-					return n, true
-				end
+		-- refreshTicket memakai ReplicaWrite bila tersedia, lalu Stash,
+		-- lalu riwayat. Versi sebelumnya hanya mau membaca Stash saat
+		-- berada di pulau, sehingga hadiah yang datang lewat ReplicaWrite
+		-- (atau saat karakter masih di arena) tidak pernah terlihat.
+		local n = raid.refreshTicket()
+		if n then
+			last = n
+			if not before or n > before then
+				raid.tiket = n
+				logForge(string.format(
+					"Farm Asura: tiket %s -> %d/%d",
+					before and tostring(before) or "?", n,
+					tonumber(cfg.targetTiket) or 7))
+				return n, true
 			end
-		else
-			-- Sudah bukan di pulau (mis. masih di arena): tidak bisa
-			-- memantau Stash. Keluar dan biarkan siklus berjalan.
-			return nil, false
 		end
 		task.wait(1)
 	end
@@ -6089,7 +6187,7 @@ pcall(persist.queueRejoin)
 -- Bug yang pernah terjadi: auto-resume selalu menyalakan mode terakhir.
 -- Kalau pemain sebelumnya memakai Asura, setiap reload akan menyalakan
 -- Asura lagi. Akibatnya tombol Raid selalu ditolak ("Asura masih
--- berjalan") dan log menampilkan "Gagal mencapai portal" berulang ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬ÂÃƒâ€šÃ‚Â
+-- berjalan") dan log menampilkan "Gagal mencapai portal" berulang —â€šÂ¬—Ââ€šÃ‚Â
 -- padahal pemain sedang menyalakan Raid.
 --
 -- Default sekarang: hanya pulihkan pengaturan, jangan nyalakan mesin.
