@@ -399,6 +399,19 @@ function persist.debug(msg)
 end
 
 -- ===== ACTIONS (key = nama toggle / slider / pilihan) =====
+-- Handler mode raid dipisah sebagai fungsi lokal supaya bisa dipakai
+-- dua nama baris ("Mode" dan "Raid Mode") tanpa merujuk ACTIONS dari
+-- dalam konstruktornya sendiri.
+local function setRaidMode(value, index)
+	-- index 1 = Raid Biasa, 2 = Auto Raid.
+	-- Hanya menyimpan pilihan; mesin dibaca saat Raid dinyalakan.
+	cfg.autoRaid = (index == 2)
+	logForge("Raid: mode " .. tostring(value))
+	if setModeText then
+		setModeText(cfg.autoRaid and "AUTO RAID" or "RAID BIASA")
+	end
+end
+
 local ACTIONS = {
 	-- Combat
 	["Height"]              = function(value) cfg.glideHeight = value end,
@@ -431,12 +444,11 @@ local ACTIONS = {
 		end
 	end,
 	["Raid Tier"]           = function(value, index) cfg.raidTier = index or 1 end,
-	["Raid Mode"]           = function(value, index)
-		-- index 1 = Raid Biasa, 2 = Auto Raid.
-		-- Hanya menyimpan pilihan; mesin dibaca saat Raid dinyalakan.
-		cfg.autoRaid = (index == 2)
-		logForge("Raid: mode " .. tostring(value))
-	end,
+	["Raid Mode"]           = function(value, index) setRaidMode(value, index) end,
+	-- Nama baris di UI adalah "Mode". Tanpa alias ini, selectRow tidak
+	-- menemukan ACTION dan pilihan tidak pernah tersimpan (bug nyata:
+	-- memilih Auto Raid tetap tampil "Raid Biasa").
+	["Mode"]                = function(value, index) setRaidMode(value, index) end,
 	["Target Tiket"]        = function(value) cfg.targetTiket = value end,
 	["Auto Retry"]          = function(on) cfg.raidRetry = on end,
 	["Jeda Retry"]          = function(value) cfg.retryDelay = value end,
@@ -4134,6 +4146,31 @@ function raid.step(token)
 		return "dead"
 	end
 
+	-- ---------- JEDA ANTAR WAVE (DIPERIKSA PALING AWAL) ----------
+	-- Wajib diperiksa SEBELUM menghitung mob.
+	--
+	-- BUG yang pernah terjadi: hitung mob diletakkan lebih dulu. Saat jeda
+	-- 3 detik, mob wave berikutnya sudah spawn, hadMobs kembali true, dan
+	-- log "Raid wave N dimulai" tercetak lagi dengan nomor wave lama.
+	-- Itulah sebabnya log menampilkan "wave 1 dimulai" dua kali.
+	if raid.gapUntil > 0 then
+		local left = raid.gapUntil - os.clock()
+		raid.standbyUnit(root, hum)
+		raid.stopAttack()
+		raid.target = nil
+		if left <= 0 then
+			raid.gapUntil = 0
+			raid.wave = raid.wave + 1
+			raid.hadMobs = false
+			-- Log "wave N dimulai" dicetak saat mob pertama wave itu
+			-- benar-benar terlihat, bukan di sini.
+			return "scan"
+		end
+		setStatus(string.format("Raid standby %.1fs (wave %d/%d)",
+			left, raid.wave, raid.maxWave))
+		return "gap"
+	end
+
 	-- ---------- WAVE BERBASIS JUMLAH MOB ----------
 	-- Sesuai logika yang diminta:
 	--   * pindai area, hitung mob hidup
@@ -4158,7 +4195,7 @@ function raid.step(token)
 			setWaveText(string.format("%d / %d", raid.wave, raid.maxWave))
 			setModeText(cfg.autoRaid and "AUTO RAID" or "RAID BIASA")
 		end
-	elseif raid.hadMobs and raid.gapUntil == 0 then
+	elseif raid.hadMobs then
 		-- Mob habis padahal sebelumnya ada: wave ini benar-benar selesai.
 		raid.hadMobs = false
 		logForge(string.format("Raid wave %d selesai (mob habis)", raid.wave))
@@ -4189,25 +4226,6 @@ function raid.step(token)
 	-- Catatan: TIDAK ada pengecekan `wave >= maxWave` di luar cabang di
 	-- atas. Wave baru dianggap selesai setelah mob-nya terbunuh.
 
-	-- Jeda antar wave: standby DI TANAH selama raid.waveGap detik.
-	-- Setelah jeda habis, wave naik satu dan pemindaian dimulai lagi.
-	if raid.gapUntil > 0 then
-		local left = raid.gapUntil - os.clock()
-		raid.standbyUnit(root, hum)
-		raid.stopAttack()
-		raid.target = nil
-		if left <= 0 then
-			raid.gapUntil = 0
-			raid.wave = raid.wave + 1
-			-- Log "wave N dimulai" ditulis saat mob pertama wave itu
-			-- terlihat, bukan di sini. Supaya tidak dobel dan supaya
-			-- terlihat kapan mob benar-benar muncul.
-			return "scan"
-		end
-		setStatus(string.format("Raid standby %.1fs (wave %d/%d)",
-			left, raid.wave, raid.maxWave))
-		return "gap"
-	end
 
 	-- Buang target tidak valid.
 	if raid.target then
