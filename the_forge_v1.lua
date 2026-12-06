@@ -189,6 +189,23 @@ local cfg = {
 	autoRaid = false,
 	-- Target tiket untuk Auto Raid.
 	targetTiket = 7,
+	-- RIWAYAT TIKET LINTAS PLACE
+	--
+	-- Stash hanya bisa dibaca di pulau utama. Begitu masuk arena raid,
+	-- menu inventory tidak tersedia sehingga tiket tidak bisa dipindai.
+	--
+	-- Karena itu angka terakhir yang terbaca SAH di pulau dibawa masuk:
+	--   tiketIsland : jumlah tiket saat terakhir terbaca di pulau
+	--   tiketUsed   : berapa kali tiket terpakai sejak pembacaan itu
+	--
+	-- Nilai "sekarang" di arena = tiketIsland - tiketUsed. Tidak ada
+	-- pemindaian Stash di arena; pengurangan dilakukan dari kejadian yang
+	-- benar-benar memakai tiket (Activate sukses dan retry diterima).
+	--
+	-- Disimpan ke state karena teleport memuat ulang script.
+	tiketIsland = nil,
+	tiketUsed = 0,
+	tiketIslandAt = 0,
 	-- Jeda sebelum entry ulang setelah mati atau setelah menang wave 10.
 	--
 	-- Jeda sebelum menekan retry, dihitung sejak layar hasil MUNCUL.
@@ -269,6 +286,8 @@ function persist.save(mode)
 		"raidTier=" .. tostring(cfg.raidTier or 1),
 		"autoRaid=" .. tostring(cfg.autoRaid and "true" or "false"),
 		"targetTiket=" .. tostring(cfg.targetTiket or 7),
+		"tiketIsland=" .. tostring(cfg.tiketIsland or ""),
+		"tiketUsed=" .. tostring(cfg.tiketUsed or 0),
 		"raidRetry=" .. tostring(cfg.raidRetry and "true" or "false"),
 		"retryDelay=" .. tostring(cfg.retryDelay or 10),
 		"rejoinOnTeleport=" .. tostring(cfg.rejoinOnTeleport and "true" or "false"),
@@ -315,6 +334,8 @@ function persist.restoreSettings(st)
 	if st.autoRaid == "true" then cfg.autoRaid = true end
 	if st.autoRaid == "false" then cfg.autoRaid = false end
 	if tonumber(st.targetTiket) then cfg.targetTiket = tonumber(st.targetTiket) end
+	if tonumber(st.tiketIsland) then cfg.tiketIsland = tonumber(st.tiketIsland) end
+	if tonumber(st.tiketUsed) then cfg.tiketUsed = tonumber(st.tiketUsed) end
 	if tonumber(st.height) then cfg.glideHeight = tonumber(st.height) end
 	if tonumber(st.speed) then cfg.glideSpeed = tonumber(st.speed) end
 	if tonumber(st.scan) then cfg.scanRadius = tonumber(st.scan) end
@@ -3395,6 +3416,11 @@ function raid.enterParty()
 		if okA and retA == false then
 			return "cooldown"
 		end
+		-- Masuk arena terpakai 1 tiket. Dicatat HANYA bila Activate
+		-- tidak ditolak, supaya angka riwayat tidak berkurang palsu.
+		if okA then
+			pcall(raid.consumeTiket, "masuk arena")
+		end
 	else
 		logForge("Raid: remote Activate tidak ditemukan")
 		return "config"
@@ -3789,6 +3815,63 @@ function raid.readTicket()
 	end
 
 	return nil, "item"
+end
+
+-- ------------------------------------------------------------
+-- TIKET: RIWAYAT DARI PULAU, DIPAKAI DI ARENA
+-- ------------------------------------------------------------
+-- Stash hanya ada di pulau utama. Saat berada di place raid, menu itu
+-- tidak bisa dibuka, jadi tiket TIDAK dipindai di sana.
+--
+-- Yang dipakai di arena adalah angka terakhir yang terbaca SAH di pulau
+-- dikurangi pemakaian yang sudah terjadi:
+--
+--   sekarang = cfg.tiketIsland - cfg.tiketUsed
+--
+-- Pemakaian dihitung dari kejadian nyata, bukan tebakan:
+--   * Activate() sukses  -> masuk arena  = 1 tiket
+--   * retry diterima     -> RaidRestarted = 1 tiket
+function raid.tiketNow()
+	if cfg.tiketIsland == nil then return nil end
+	local used = tonumber(cfg.tiketUsed) or 0
+	local left = tonumber(cfg.tiketIsland) - used
+	if left < 0 then left = 0 end
+	return left
+end
+
+-- Catat satu tiket terpakai. Dipanggil hanya dari titik yang terbukti
+-- memakai tiket, supaya angka tidak berkurang sendiri.
+function raid.consumeTiket(why)
+	if cfg.tiketIsland == nil then return end
+	cfg.tiketUsed = (tonumber(cfg.tiketUsed) or 0) + 1
+	local left = raid.tiketNow()
+	logForge(string.format("Tiket: -1 (%s), sisa %d/%d",
+		tostring(why), left, tonumber(cfg.targetTiket) or 7))
+	if setTiketText then
+		setTiketText(string.format("~%d / %d", left, tonumber(cfg.targetTiket) or 7))
+	end
+	pcall(persist.save, "raid")
+end
+
+-- Simpan angka sah dari pulau. Dipanggil hanya saat Stash berhasil dibaca
+-- di LUAR arena, sehingga riwayat tidak tertimpa tebakan.
+function raid.rememberIslandTiket(n)
+	if not n then return end
+	-- Nilai dan pemakaian sama -> tidak perlu menulis state tiap 3 detik.
+	if cfg.tiketIsland == n and (tonumber(cfg.tiketUsed) or 0) == 0 then
+		return
+	end
+	if cfg.tiketIsland ~= n then
+		logForge(string.format("Tiket: riwayat pulau disimpan %d/%d",
+			n, tonumber(cfg.targetTiket) or 7))
+	elseif (tonumber(cfg.tiketUsed) or 0) > 0 then
+		logForge(string.format("Tiket: riwayat pulau dikonfirmasi %d/%d, pemakaian direset",
+			n, tonumber(cfg.targetTiket) or 7))
+	end
+	cfg.tiketIsland = n
+	cfg.tiketIslandAt = os.clock()
+	cfg.tiketUsed = 0
+	pcall(persist.save, "raid")
 end
 
 -- ------------------------------------------------------------
@@ -4512,18 +4595,18 @@ function raidStart()
 			or "Diagnosa: remote ToolActivated TIDAK ADA")
 	end)
 
-	-- Pembaca tiket HANYA untuk Auto Raid, dan HANYA di luar arena.
+	-- Pembaca tiket HANYA untuk Auto Raid.
 	--
 	-- Raid Biasa tidak boleh membaca tiket sama sekali (desain: scan,
 	-- bunuh, retry saja). Membacanya tidak berbahaya, tetapi memisahkan
 	-- jalur membuat kedua mode mudah dibuktikan berbeda.
 	--
-	-- Di dalam place arena, tiket TIDAK dibaca:
-	--   * Retry di arena otomatis memotong tiket di server, jadi angka
-	--     yang dibaca hanya akan kedaluwarsa.
-	--   * Menu Stash tertutup saat bertarung, jadi pembacaan pasti gagal
-	--     dan hanya membanjiri log dengan "TIDAK TERBACA".
-	-- Tiket dibaca lagi begitu karakter kembali ke pulau utama.
+	-- Stash hanya tersedia di pulau utama. Di place arena menu itu tidak
+	-- bisa dibuka, jadi:
+	--   * DI LUAR arena : pindai Stash, simpan angkanya sebagai riwayat.
+	--   * DI ARENA      : TIDAK memindai. Nilai "sekarang" dihitung dari
+	--                     riwayat pulau dikurangi pemakaian (Activate
+	--                     sukses dan retry diterima).
 	raid.tiket = nil
 	if cfg.autoRaid then
 		task.spawn(function()
@@ -4531,23 +4614,32 @@ function raidStart()
 			local inArenaLogged = false
 			while raid.running and raid.token == myToken do
 				if raid.inRaidPlace() then
-					-- Di arena: berhenti membaca, cukup pantau place.
-					raid.tiket = nil
-					if setTiketText then setTiketText("DI ARENA") end
+					-- Di arena: pakai riwayat, jangan pindai Stash.
+					raid.tiket = raid.tiketNow()
+					if setTiketText then
+						if raid.tiket then
+							setTiketText(string.format("~%d / %d", raid.tiket,
+								tonumber(cfg.targetTiket) or 7))
+						else
+							setTiketText("TANPA RIWAYAT")
+						end
+					end
 					if not inArenaLogged then
 						inArenaLogged = true
 						warned = false
-						logForge("Tiket: di arena, pembacaan dihentikan "
-							.. "(retry memotong tiket otomatis)")
+						logForge(string.format(
+							"Tiket: di arena, pakai riwayat pulau (sisa %s)",
+							raid.tiket and tostring(raid.tiket) or "tidak ada"))
 					end
 					task.wait(3)
 				else
 					if inArenaLogged then
 						inArenaLogged = false
-						logForge("Tiket: kembali di luar arena, baca ulang")
+						logForge("Tiket: kembali di luar arena, baca ulang Stash")
 					end
 					local n = raid.readTicket()
 					if n then
+						raid.rememberIslandTiket(n)
 						raid.tiket = n
 						raid.tiketAt = os.clock()
 						logForge(string.format("Tiket: %d / %d", n, cfg.targetTiket or 7))
@@ -4732,6 +4824,11 @@ function raidStart()
 						raid.entryDone = false
 					end
 					setPhase("RAID_MULAI")
+					-- Satu retry yang DITERIMA memakai satu tiket.
+					-- Dicatat di sini, di luar stepRetry, supaya hanya
+					-- dihitung sekali walau stepRetry mengembalikan
+					-- "retried" lewat cabang mana pun.
+					pcall(raid.consumeTiket, "retry diterima")
 					logForge("Raid: siklus baru setelah retry diterima")
 				elseif res == "exhausted" then
 					raid.running = false
