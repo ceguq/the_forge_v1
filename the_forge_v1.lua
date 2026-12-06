@@ -267,6 +267,8 @@ function persist.save(mode)
 		"session=" .. tostring(persist.session),
 		"tier=" .. tostring(cfg.tier or 4),
 		"raidTier=" .. tostring(cfg.raidTier or 1),
+		"autoRaid=" .. tostring(cfg.autoRaid and "true" or "false"),
+		"targetTiket=" .. tostring(cfg.targetTiket or 7),
 		"raidRetry=" .. tostring(cfg.raidRetry and "true" or "false"),
 		"retryDelay=" .. tostring(cfg.retryDelay or 10),
 		"rejoinOnTeleport=" .. tostring(cfg.rejoinOnTeleport and "true" or "false"),
@@ -298,6 +300,35 @@ function persist.clear()
 	local d = genv.delfile or _G.delfile
 	if type(d) == "function" then pcall(d, persist.file) end
 end
+
+-- Pulihkan pengaturan dari file state.
+--
+-- HARUS didefinisikan lebih awal (sebelum UI dibangun), karena kontrol
+-- panel memakai nilai cfg sebagai nilai awal. Dulu fungsi ini baru
+-- didefinisikan di akhir file sehingga pemulihan terjadi SETELAH panel
+-- jadi — akibatnya panel selalu menampilkan default dan pilihanmu
+-- seolah hilang setelah teleport.
+function persist.restoreSettings(st)
+	if not st then return end
+	if tonumber(st.tier) then cfg.tier = tonumber(st.tier) end
+	if tonumber(st.raidTier) then cfg.raidTier = tonumber(st.raidTier) end
+	if st.autoRaid == "true" then cfg.autoRaid = true end
+	if st.autoRaid == "false" then cfg.autoRaid = false end
+	if tonumber(st.targetTiket) then cfg.targetTiket = tonumber(st.targetTiket) end
+	if tonumber(st.height) then cfg.glideHeight = tonumber(st.height) end
+	if tonumber(st.speed) then cfg.glideSpeed = tonumber(st.speed) end
+	if tonumber(st.scan) then cfg.scanRadius = tonumber(st.scan) end
+	if st.raidRetry == "true" then cfg.raidRetry = true end
+	if tonumber(st.retryDelay) then cfg.retryDelay = tonumber(st.retryDelay) end
+	if st.rejoinOnTeleport == "false" then cfg.rejoinOnTeleport = false end
+end
+
+-- Pulihkan pengaturan SEKARANG, sebelum UI dibangun.
+-- Kalau ditunda sampai akhir file, panel sudah terlanjur memakai default.
+pcall(function()
+	local saved = persist.read()
+	if saved then persist.restoreSettings(saved) end
+end)
 
 -- Antrekan pemanggilan ulang script. Hanya berlaku bila url diisi.
 --
@@ -442,15 +473,27 @@ local ACTIONS = {
 			if raidStop then raidStop() end
 		end
 	end,
-	["Raid Tier"]           = function(value, index) cfg.raidTier = index or 1 end,
+	["Raid Tier"]           = function(value, index)
+		cfg.raidTier = index or 1
+		pcall(persist.save, "raid")
+	end,
 	["Raid Mode"]           = function(value, index) setRaidMode(value, index) end,
 	-- Nama baris di UI adalah "Mode". Tanpa alias ini, selectRow tidak
 	-- menemukan ACTION dan pilihan tidak pernah tersimpan (bug nyata:
 	-- memilih Auto Raid tetap tampil "Raid Biasa").
 	["Mode"]                = function(value, index) setRaidMode(value, index) end,
-	["Target Tiket"]        = function(value) cfg.targetTiket = value end,
-	["Auto Retry"]          = function(on) cfg.raidRetry = on end,
-	["Jeda Retry"]          = function(value) cfg.retryDelay = value end,
+	["Target Tiket"]        = function(value)
+		cfg.targetTiket = value
+		pcall(persist.save, "raid")
+	end,
+	["Auto Retry"]          = function(on)
+		cfg.raidRetry = on
+		pcall(persist.save, "raid")
+	end,
+	["Jeda Retry"]          = function(value)
+		cfg.retryDelay = value
+		pcall(persist.save, "raid")
+	end,
 	["Auto Load saat Teleport"] = function(on)
 		cfg.rejoinOnTeleport = on
 		if on then
@@ -4650,16 +4693,6 @@ pcall(persist.queueRejoin)
 -- padahal pemain sedang menyalakan Raid.
 --
 -- Default sekarang: hanya pulihkan pengaturan, jangan nyalakan mesin.
-function persist.restoreSettings(st)
-	if tonumber(st.tier) then cfg.tier = tonumber(st.tier) end
-	if tonumber(st.raidTier) then cfg.raidTier = tonumber(st.raidTier) end
-	if tonumber(st.height) then cfg.glideHeight = tonumber(st.height) end
-	if tonumber(st.speed) then cfg.glideSpeed = tonumber(st.speed) end
-	if tonumber(st.scan) then cfg.scanRadius = tonumber(st.scan) end
-	if st.raidRetry == "true" then cfg.raidRetry = true end
-	if tonumber(st.retryDelay) then cfg.retryDelay = tonumber(st.retryDelay) end
-	if st.rejoinOnTeleport == "false" then cfg.rejoinOnTeleport = false end
-end
 
 task.spawn(function()
 	if not persist.available() then return end
