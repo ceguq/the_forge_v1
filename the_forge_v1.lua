@@ -3089,6 +3089,9 @@ local raid = {
 	-- dari pulau utama, bukan saat sudah berada di arena.
 	checkpointName = "Raids",
 	activity = "Tower Of Hell",
+	-- Place pulau utama. Dipakai Auto Raid untuk kembali setelah tiket
+	-- habis, supaya Stash bisa dibaca lagi dan siklus berulang.
+	islandPlaceId = 74414241680540,
 	portalPos = Vector3.new(214.06, 84.13, -680.58),
 	checkpointPos = Vector3.new(200.87, 82.39, -622.09),
 	-- Toleransi DIPISAH. Checkpoint dan portal hanya 60 studs terpisah;
@@ -3713,6 +3716,42 @@ end
 
 function raid.retryButtonVisible()
 	return raid.findRewardsButton("Retry") ~= nil
+end
+
+-- ------------------------------------------------------------
+-- KEMBALI KE PULAU (penutup satu putaran Auto Raid)
+-- ------------------------------------------------------------
+-- Saat tiket habis, retry di arena tidak akan diterima lagi. Daripada
+-- menunggu timeout, tekan tombol GoToIsland di layar hasil.
+--
+-- Bukti lapangan: keluar raid lewat tombol GoToIsland, dan game juga
+-- mengeluarkan sendiri bila pemain diam (AGENTS.md).
+--
+-- Setelah kembali ke pulau, script dimuat ulang di sana; rejoin lalu
+-- melanjutkan Auto Raid: baca tiket -> farm Asura bila kurang -> berangkat.
+function raid.returnToIsland(why)
+	if raid.leaving then return end
+	raid.leaving = true
+	logForge("Auto Raid: kembali ke pulau (" .. tostring(why) .. ")")
+
+	local btn = raid.findRewardsButton("GoToIsland")
+	if btn then
+		local path = raid.clickButton(btn)
+		logForge("Auto Raid: klik GoToIsland -> " .. tostring(path or "GAGAL"))
+		if path then return true end
+	end
+
+	-- Cadangan: remote GoToIsland.
+	local remote = raidRemote("GoToIsland")
+	if remote then
+		local ok, ret = pcall(function() return remote:InvokeServer() end)
+		logForge("Auto Raid: GoToIsland remote -> "
+			.. (ok and tostring(ret) or "ERROR"))
+		return ok
+	end
+
+	logForge("Auto Raid: tombol/remote GoToIsland tidak ditemukan, tunggu game")
+	return false
 end
 
 -- ------------------------------------------------------------
@@ -4459,6 +4498,12 @@ function raid.step(token)
 		raidClearHover()
 		raid.disableNoclip()
 		raid.target = nil
+		-- Sedang pulang ke pulau: jangan memicu retry lagi. Tanpa
+		-- penjagaan ini, "done" berulang memicu siklus retry baru
+		-- selagi karakter sedang menunggu dikeluarkan dari arena.
+		if raid.leaving then
+			return "leaving"
+		end
 		if raid.retryPhase == "idle"
 			and os.clock() >= (raid.retryCooldownAt or 0) then
 			raid.beginRetry("layar hasil muncul")
@@ -4581,6 +4626,9 @@ function raidStart()
 	raid.entryPhase = "idle"
 	raid.entryDone = false
 	raid.battleAt = 0
+	-- Putaran baru: izinkan kembali memanggil returnToIsland bila tiket
+	-- habis lagi nanti.
+	raid.leaving = false
 
 	setPhase("RAID_MULAI")
 	logForge("Raid dimulai")
@@ -4831,10 +4879,35 @@ function raidStart()
 					pcall(raid.consumeTiket, "retry diterima")
 					logForge("Raid: siklus baru setelah retry diterima")
 				elseif res == "exhausted" then
-					raid.running = false
-					logForge("Raid: berhenti, retry gagal")
-					setStatus("Raid berhenti: retry tidak diterima")
-					break
+					-- Retry tidak diterima. Untuk Auto Raid ini berarti
+					-- tiket habis, jadi putaran selesai: kembali ke pulau
+					-- dan siklus dimulai lagi di sana.
+					if cfg.autoRaid then
+						logForge("Raid: retry tidak diterima, Auto Raid pulang")
+						raid.retryPhase = "idle"
+						raid.target = nil
+						raid.attacking = false
+						raidClearHover()
+						raid.disableNoclip()
+						-- Layar hasil mungkin sudah tertutup; tunggu
+						-- sebentar agar tombol GoToIsland bisa ditemukan.
+						task.spawn(function()
+							for _ = 1, 10 do
+								if not raid.running then return end
+								if raid.findRewardsButton("GoToIsland") then break end
+								task.wait(1)
+							end
+							raid.returnToIsland("tiket habis / retry ditolak")
+						end)
+						-- Mesin tetap hidup menunggu teleport ke pulau.
+						raid.retryCooldownAt = os.clock() + 15
+						task.wait(raid.tick)
+					else
+						raid.running = false
+						logForge("Raid: berhenti, retry gagal")
+						setStatus("Raid berhenti: retry tidak diterima")
+						break
+					end
 				end
 				task.wait(raid.tick)
 
@@ -5185,7 +5258,25 @@ task.spawn(function()
 		logForge("Rejoin: pengaturan dipulihkan (mesin tidak dinyalakan otomatis)")
 		return
 	end
-	if not isRaidPlace then
+
+	-- AUTO RAID BERSIKLUS: boleh dilanjutkan DI PULAU JUGA.
+	--
+	-- Sebelumnya rejoin menolak semua place selain arena:
+	--   "Rejoin: bukan arena raid (place 74414241680540), mesin tidak dinyalakan"
+	-- akibatnya setiap kali raid selesai dan game mengembalikan pemain ke
+	-- pulau, tombol Raid mati dan siklus berhenti.
+	--
+	-- Untuk Auto Raid, pulau adalah TITIK MULAI siklus berikutnya: baca
+	-- tiket, farm Asura bila kurang, lalu berangkat. Jadi diizinkan.
+	--
+	-- Raid Biasa tetap hanya di arena: mode itu tidak punya rute masuk,
+	-- jadi menyalakannya di pulau hanya akan standby tanpa mob.
+	local allowHere = isRaidPlace
+	if not allowHere and st.autoRaid == "true" then
+		allowHere = true
+		logForge("Rejoin: Auto Raid di pulau, lanjutkan siklus tiket")
+	end
+	if not allowHere then
 		logForge("Rejoin: bukan arena raid (place " .. tostring(game.PlaceId)
 			.. "), mesin tidak dinyalakan")
 		return
