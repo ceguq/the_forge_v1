@@ -4369,8 +4369,26 @@ end
 -- di LUAR arena, sehingga riwayat tidak tertimpa tebakan.
 function raid.rememberIslandTiket(n)
 	if not n then return end
+	local used = tonumber(cfg.tiketUsed) or 0
+
+	-- JANGAN hapus catatan pemakaian yang belum tercermin di Stash.
+	--
+	-- Bug nyata (laporan pemain): masuk raid mengurangi 1 tiket
+	--   Activate sukses -> tiketUsed = 1 (perkiraan 6)
+	--   Stash masih 7 karena server belum memotong
+	--   rememberIslandTiket(7) -> tiketUsed = 0
+	--   di arena: 7 - 0 = 7, padahal seharusnya 6.
+	--
+	-- Bila Stash sama dengan angka riwayat sementara ada pemakaian
+	-- tertunda, itu berarti server belum memotong: pertahankan pemakaian.
+	-- Bila Stash LEBIH KECIL (server sudah memotong) atau LEBIH BESAR
+	-- (dapat hadiah), terima angka baru dan reset.
+	if used > 0 and cfg.tiketIsland == n then
+		return
+	end
+
 	-- Nilai dan pemakaian sama -> tidak perlu menulis state tiap 3 detik.
-	if cfg.tiketIsland == n and (tonumber(cfg.tiketUsed) or 0) == 0 then
+	if cfg.tiketIsland == n and used == 0 then
 		return
 	end
 	if cfg.tiketIsland ~= n then
@@ -4388,6 +4406,159 @@ function raid.rememberIslandTiket(n)
 end
 
 -- ------------------------------------------------------------
+-- TIKET REAL-TIME DARI REPLICAWRITE
+-- ------------------------------------------------------------
+-- Inilah solusi sebenarnya untuk "tidak perlu buka Stash".
+--
+-- Menu inventory hanya membuat slot item untuk tab yang sedang dibuka,
+-- sehingga tiket tidak terbaca kalau tabnya tidak dibuka. Tapi server
+-- SUDAH mengirim jumlah tiket lewat remote, tanpa peduli tab mana yang
+-- terbuka. Bukti dari log scan di repo ini (docs/alur-log-raid.md) dan
+-- dari log pemain:
+--
+--   IN ReplicaWrite [RemoteEvent] 1, 10, "RaidTicket", 1
+--
+-- Empat argumen itu kemungkinan (id, slot, namaItem, jumlah). Karena
+-- arti pastinya belum dipastikan, pembacaannya dibuat berdasarkan NAMA:
+-- cari argumen teks yang menyebut "RaidTicket", lalu ambil angka
+-- sesudahnya sebagai jumlah. Bila tidak ada angka sesudahnya, pakai
+-- angka sebelumnya.
+--
+-- Nilai ini adalah KEBENARAN SERVER, jadi diperlakukan sebagai angka sah:
+-- riwayat dan pemakaian direset mengikutinya. Efek sampingnya, bug
+-- "masih 7/7 setelah teleport" juga hilang karena tidak lagi menebak.
+raid.ticketFeed = { live = nil, at = 0, hooked = 0, rawLogged = 0, conns = {}, attached = {} }
+
+local function flattenArgs(v, out, depth)
+	if depth > 3 then return end
+	if type(v) == "table" then
+		for _, x in pairs(v) do flattenArgs(x, out, depth + 1) end
+	else
+		out[#out + 1] = v
+	end
+end
+
+-- Kembalikan jumlah tiket dari argumen ReplicaWrite, atau nil.
+function raid.parseTicketReplica(...)
+	if select("#", ...) == 0 then return nil end
+	local flat = {}
+	for i = 1, select("#", ...) do
+		flattenArgs((select(i, ...)), flat, 0)
+	end
+
+	local idx
+	for i, v in ipairs(flat) do
+		if type(v) == "string" then
+			local s = string.lower((string.gsub(v, "[%s_]", "")))
+			if string.find(s, "raidticket", 1, true) then idx = i break end
+		end
+	end
+	if not idx then return nil end
+
+	-- Angka setelah nama = jumlah.
+	for i = idx + 1, #flat do
+		if type(flat[i]) == "number" then return math.floor(flat[i]) end
+	end
+	-- Cadangan: angka sebelum nama.
+	for i = idx - 1, 1, -1 do
+		if type(flat[i]) == "number" then return math.floor(flat[i]) end
+	end
+	return nil
+end
+
+function raid.hookTicketFeed()
+	if raid.ticketFeed.hooked > 0 then return raid.ticketFeed.hooked end
+
+	local function attach(obj, why)
+		if not obj or not obj:IsA("RemoteEvent") then return end
+		-- Satu remote bisa ditemukan lewat beberapa jalur (FindFirstChild
+		-- dan GetDescendants). Tanpa penjaga ini, listener terpasang dua
+		-- kali pada objek yang sama sehingga setiap tiket diproses dua
+		-- kali — terlihat di uji sebagai dua log "listener terpasang"
+		-- untuk ReplicatedStorage.ReplicaWrite.
+		if raid.ticketFeed.attached[obj] then return end
+		raid.ticketFeed.attached[obj] = true
+		local ok = pcall(function()
+			local c = obj.OnClientEvent:Connect(function(...)
+				-- Catat beberapa argumen mentah pertama supaya arti
+				-- tiap argumen bisa dipastikan dari log, bukan ditebak.
+				if raid.ticketFeed.rawLogged < 8 then
+					raid.ticketFeed.rawLogged = raid.ticketFeed.rawLogged + 1
+					local parts = {}
+					for i = 1, select("#", ...) do
+						local v = select(i, ...)
+						local t = type(v)
+						if t == "string" then
+							parts[#parts + 1] = '"' .. v .. '"'
+						elseif t == "table" then
+							parts[#parts + 1] = "<table>"
+						else
+							parts[#parts + 1] = tostring(v)
+						end
+					end
+					logForge("ReplicaWrite mentah: " .. table.concat(parts, ", "))
+				end
+
+				local q = raid.parseTicketReplica(...)
+				if q then
+					raid.ticketFeed.live = q
+					raid.ticketFeed.at = os.clock()
+					raid.ticketFeed.why = why
+					raid.tiket = q
+					-- Server baru saja menyebut angka sebenarnya:
+					-- jadikan riwayat dan hapus hitungan pemakaian.
+					if cfg.tiketIsland ~= q then
+						logForge(string.format("Tiket (replica): %d/%d",
+							q, tonumber(cfg.targetTiket) or 7))
+					end
+					cfg.tiketIsland = q
+					cfg.tiketIslandAt = os.clock()
+					cfg.tiketAt = os.time()
+					cfg.tiketUsed = 0
+					if setTiketText then
+						setTiketText(string.format("%d / %d", q,
+							tonumber(cfg.targetTiket) or 7))
+					end
+					pcall(persist.save, "raid")
+				end
+			end)
+			raid.ticketFeed.conns[#raid.ticketFeed.conns + 1] = c
+			raid.ticketFeed.hooked = raid.ticketFeed.hooked + 1
+		end)
+		if ok then
+			logForge("Replica: listener terpasang di " .. why)
+		end
+	end
+
+	local roots = { RS, workspace }
+	local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+	if pg then roots[#roots + 1] = pg end
+	if LocalPlayer then roots[#roots + 1] = LocalPlayer end
+
+	for _, root in ipairs(roots) do
+		if root then
+			pcall(function()
+				local direct = root:FindFirstChild("ReplicaWrite", true)
+				if direct then attach(direct, "ReplicaWrite[" .. root.Name .. "]") end
+			end)
+			pcall(function()
+				for _, obj in ipairs(root:GetDescendants()) do
+					if obj:IsA("RemoteEvent")
+						and (obj.Name == "ReplicaWrite" or obj.Name == "ReplicaSet") then
+						attach(obj, obj:GetFullName())
+					end
+				end
+			end)
+		end
+	end
+
+	if raid.ticketFeed.hooked == 0 then
+		logForge("Replica: remote ReplicaWrite tidak ditemukan")
+	end
+	return raid.ticketFeed.hooked
+end
+
+-- ------------------------------------------------------------
 -- PENGECEKAN TIKET BERKALA
 -- ------------------------------------------------------------
 -- SATU pintu untuk tahu nilai tiket saat ini. Dipanggil berkala oleh
@@ -4402,8 +4573,23 @@ end
 --   DI LAINNYA (mis. arena Asura) -> tidak memindai dan tidak memakai
 --                riwayat: nilai tidak diketahui, jadi nil.
 --
--- Mengembalikan: nilai (angka/nil), sumber ("pulau"/"riwayat"/"luar")
+-- Mengembalikan: nilai (angka/nil), sumber ("replica"/"pulau"/"riwayat"/"luar")
 function raid.refreshTicket()
+	-- 1. REPLICA dulu: angka dari server, berlaku di SEMUA place dan tidak
+	-- bergantung pada Stash terbuka atau tidak. Ini yang membuat script
+	-- bisa ditinggal tidur.
+	--
+	-- Nilai dianggap segar bila diterima dalam 90 detik terakhir. Setelah
+	-- itu kita kembali ke sumber lain, karena feed yang diam terlalu lama
+	-- tidak bisa dipastikan masih mencerminkan keadaan sekarang.
+	local feed = raid.ticketFeed
+	if feed and feed.live and os.clock() - (feed.at or 0) <= 90 then
+		-- Pastikan bootstrap sudah dipasang walau nilai datang lebih awal.
+		pcall(raid.hookTicketFeed)
+		return feed.live, "replica"
+	end
+
+	-- 2. Stash hanya di pulau.
 	if raid.onIsland() then
 		local n = raid.readTicket()
 		if n then
@@ -4413,11 +4599,12 @@ function raid.refreshTicket()
 		return nil, "pulau"
 	end
 
+	-- 3. Arena raid: riwayat pulau dikurangi pemakaian.
 	if raid.inRaidPlace() then
 		return raid.tiketNow(), "riwayat"
 	end
 
-	-- Place lain (arena Asura / guild): jangan pindai, jangan pakai angka lama.
+	-- 4. Place lain (arena Asura / guild): nilai tidak diketahui.
 	return nil, "luar"
 end
 
@@ -5183,6 +5370,10 @@ function raidStart()
 	-- Dengan begitu nilai tiket tidak pernah "nyangkut" di angka lama.
 	raid.tiket = nil
 	if cfg.autoRaid then
+		-- Pasang feed server dulu. Kalau ReplicaWrite berhasil ditangkap,
+		-- tiket terbaca tanpa membuka Stash dan berlaku di semua place.
+		pcall(raid.hookTicketFeed)
+
 		task.spawn(function()
 			local warned = false
 			local lastSource = nil
@@ -5195,7 +5386,9 @@ function raidStart()
 				-- Catat perubahan sumber/nilai saja, agar log tidak banjir.
 				if source ~= lastSource then
 					lastSource = source
-					if source == "pulau" then
+					if source == "replica" then
+						logForge("Tiket: dari ReplicaWrite (server), tanpa Stash")
+					elseif source == "pulau" then
 						logForge("Tiket: memindai Stash di pulau")
 					elseif source == "riwayat" then
 						logForge(string.format(
@@ -5298,6 +5491,11 @@ function raidStart()
 				--   * di arena Asura    -> JANGAN cabut farm di tengah
 				--     tarung; tunggu sampai karakter pulang sendiri.
 				if tiket ~= nil and tiket >= target then
+					-- Bila angka datang dari ReplicaWrite, itu kebenaran
+					-- server dan berlaku di place mana pun. Kita tetap
+					-- hanya berangkat dari pulau, karena rute masuk raid
+					-- dimulai dari sana. Di arena Asura, angka itu
+					-- berguna untuk memastikan tidak perlu farm lagi.
 					if raid.onIsland() then
 						logForge(string.format(
 							"Auto Raid: tiket %d >= %d, berangkat dari pulau",
@@ -5317,6 +5515,13 @@ function raidStart()
 					if lastLog ~= "pulang" then
 						lastLog = "pulang"
 						logForge("Auto Raid: tiket cukup, menunggu pulang ke pulau sebelum berangkat")
+					end
+					-- Kalau angkanya dari server (replica), kita sudah tahu
+					-- pasti tidak perlu farm lagi. Hentikan siklus Asura
+					-- agar tidak menyerang bos tanpa alasan.
+					if sumber == "replica" and raid.farming then
+						pcall(raid.stopFarmAsura)
+						logForge("Auto Raid: tiket cukup (server), farm dihentikan")
 					end
 					setStatus("Auto Raid: menunggu pulang ke pulau")
 					task.wait(3)
