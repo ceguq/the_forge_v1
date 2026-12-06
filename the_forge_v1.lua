@@ -1288,16 +1288,23 @@ local function selectRow(page, name, options, default)
 	local left = arrowButton(row, "<", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -110, 0.5, 0)})
 
 	local idx
+	local initializing = true
 	local function set(i)
 		i = ((i - 1) % #options) + 1
 		if i == idx then return end
 		idx = i
 		valLbl.Text = tostring(options[i])
+		-- Saat UI dibangun, set(default) hanya menampilkan nilai.
+		-- Jangan panggil ACTION: lewat task.spawn nilainya bisa mendarat
+		-- belakangan dan menimpa pilihan pengguna (bug nyata pada
+		-- Raid Tier yang kembali ke 1).
+		if initializing then return end
 		runAction(name, options[i], i)
 	end
 	holdRepeat(left, function() set((idx or default) - 1) end)
 	holdRepeat(right, function() set((idx or default) + 1) end)
 	set(default)
+	initializing = false
 	return {Set = set, Get = function() return options[idx], idx end}
 end
 
@@ -1900,6 +1907,16 @@ function weapon.held()
 	local char = LocalPlayer and LocalPlayer.Character
 	if not char then return nil end
 	return char:FindFirstChildOfClass("Tool")
+end
+
+-- Turunkan senjata. Dipakai sebelum teleport: Tool yang terhunus membuat
+-- server menolak perpindahan.
+function weapon.unequip()
+	local char = LocalPlayer and LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		pcall(function() hum:UnequipTools() end)
+	end
 end
 
 -- Utamakan nama senjata; hindari tool tambang.
@@ -2980,6 +2997,25 @@ local raid = {
 	hadMobs = false,      -- wave ini sudah pernah melihat mob?
 	waveCounted = false,  -- cadangan penanda wave
 	charsCache = nil,
+
+	-- ---------- RUTE MASUK RAID ----------
+	-- Dari raid/ALUR_MASUK_RAID.md (sudah diuji dan berhasil).
+	--
+	-- Karakter dipindahkan ke checkpoint dulu, baru ke portal, baru
+	-- CreateParty/SetTier/Activate. Dipakai saat kamu menyalakan Raid
+	-- dari pulau utama, bukan saat sudah berada di arena.
+	checkpointName = "Raids",
+	activity = "Tower Of Hell",
+	portalPos = Vector3.new(214.06, 84.13, -680.58),
+	checkpointPos = Vector3.new(200.87, 82.39, -622.09),
+	-- Toleransi DIPISAH. Checkpoint dan portal hanya 60 studs terpisah;
+	-- bila toleransi "sudah di portal" 50, karakter di checkpoint sudah
+	-- dianggap sampai portal sehingga CFrame tidak pernah dijalankan.
+	portalTolerance = 12,
+	teleportTolerance = 50,
+	checkpointTimeout = 10,
+	entryPhase = "idle",   -- idle | checkpoint | portal | masuk | selesai | gagal
+	entryToken = 0,
 }
 
 local function raidClearHover()
@@ -3087,6 +3123,243 @@ local function raidRemote(name)
 end
 
 -- ------------------------------------------------------------
+-- RUTE MASUK RAID
+-- ------------------------------------------------------------
+-- Sumber: raid/ALUR_MASUK_RAID.md — sudah diuji dan berhasil.
+--
+-- Tiga fase:
+--   checkpoint : RequestTeleport("Raids")   -> tiba di (200.87, 82.39, -622.09)
+--   portal     : PivotTo ke (214.06, 84.13, -680.58)  (~60 studs)
+--   masuk      : CreateParty("Tower Of Hell") -> SetTier(1..N) -> Activate()
+--
+-- Karakter dipindahkan dua tahap karena server menolak lompatan jauh.
+-- Checkpoint adalah titik antara yang sah menurut server.
+
+-- Cari part checkpoint sebagai cadangan bila koordinat tidak dipakai.
+-- Tidak dipanggil selama checkpointPos terisi.
+local CHECKPOINT_HINTS = { "raids", "raid", "tugu", "temple", "statue" }
+
+local function raidFindCheckpointPart()
+	local root = getRoot()
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("BasePart") or obj:IsA("ProximityPrompt") then
+			local n = string.lower(obj.Name)
+			local pn = obj.Parent and string.lower(obj.Parent.Name) or ""
+			for _, hint in ipairs(raid.checkpointHints) do
+				if string.find(n, hint, 1, true) or string.find(pn, hint, 1, true) then
+					if obj:IsA("ProximityPrompt") then
+						local part = obj.Parent
+						if part and part:IsA("BasePart") and root then
+							return part.Position
+						end
+					else
+						return obj.Position
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+-- Jarak ke portal raid.
+function raid.distanceToPortal()
+	local root = getRoot()
+	if not root or not raid.portalPos then return math.huge end
+	return (root.Position - raid.portalPos).Magnitude
+end
+
+-- Fase 1: minta teleport ke checkpoint.
+-- Nilai balik: true bila sudah di checkpoint/portal, false bila gagal.
+function raid.gotoCheckpoint()
+	local root = getRoot()
+	if not root then return false end
+
+	-- Sudah di portal? Hanya bisa dicek bila koordinat portal diketahui.
+	if raid.portalPos and raid.distanceToPortal() <= raid.portalTolerance then
+		logForge("Raid: sudah di portal, lewati checkpoint")
+		return true
+	end
+
+	local tp = raidRemote("RequestTeleport")
+	local startPos = root.Position
+
+	if tp then
+		logForge("Raid: RequestTeleport(" .. raid.checkpointName .. ")")
+		pcall(function()
+			if tp:IsA("RemoteFunction") then
+				local okR, ret = pcall(function()
+					return tp:InvokeServer(raid.checkpointName)
+				end)
+				if okR then
+					logForge("Raid: RequestTeleport -> " .. tostring(ret))
+				end
+			else
+				tp:FireServer(raid.checkpointName)
+			end
+		end)
+	else
+		logForge("Raid: RequestTeleport tidak ada, pakai CFrame checkpoint")
+	end
+
+	-- Bukti berhasil = posisi bergeser, bukan nilai balik remote.
+	local arrived = false
+	local deadline = os.clock() + raid.checkpointTimeout
+	while os.clock() < deadline do
+		if not raid.running then return false end
+		local cur = getRoot()
+		if cur and (cur.Position - startPos).Magnitude > 50 then
+			arrived = true
+			break
+		end
+		task.wait(0.1)
+	end
+
+	if not arrived then
+		-- Combat menghalangi teleport: turunkan senjata, ulangi nanti.
+		local char = LocalPlayer and LocalPlayer.Character
+		if char and char:FindFirstChildOfClass("Tool") then
+			pcall(function() weapon.unequip() end)
+			logForge("Raid: teleport ditolak (combat), senjata diturunkan")
+			return false
+		end
+
+		local cp = raid.checkpointPos or raidFindCheckpointPart()
+		if cp then
+			logForge("Raid: fallback CFrame ke checkpoint")
+			teleportTo(cp)
+		end
+	end
+
+	task.wait(0.3)
+	return true
+end
+
+-- Fase 2: dari checkpoint ke depan portal.
+function raid.gotoPortal()
+	if not raid.portalPos then
+		logForge("Raid: portalPos belum diisi")
+		return false
+	end
+
+	local root = getRoot()
+	if not root then return false end
+
+	if raid.distanceToPortal() <= raid.portalTolerance then
+		return true
+	end
+
+	logForge(string.format("Raid: CFrame ke portal (jarak %.0f)",
+		raid.distanceToPortal()))
+
+	local ok = teleportTo(raid.portalPos)
+	if not ok then
+		logForge("Raid: CFrame ke portal ditolak")
+		return false
+	end
+
+	task.wait(0.4)
+
+	if raid.distanceToPortal() > raid.portalTolerance then
+		logForge(string.format("Raid: terlempar dari portal, %.0f studs",
+			raid.distanceToPortal()))
+		return false
+	end
+	return true
+end
+
+-- Fase 3: buka party, pilih tier, masuk.
+-- Nilai balik: "ok" | "cooldown" | "config"
+function raid.enterParty()
+	local create = raidRemote("CreateParty")
+	local setTier = raidRemote("SetTier")
+	local activate = raidRemote("Activate")
+
+	if not create then
+		logForge("Raid: remote CreateParty tidak ditemukan")
+		return "config"
+	end
+
+	-- CreateParty: "mengetuk pintu". Argumennya NAMA AKTIVITAS, bukan tier.
+	logForge("Raid: CreateParty(" .. raid.activity .. ")")
+	local okC, retC = pcall(function() return create:InvokeServer(raid.activity) end)
+	logForge("Raid: CreateParty -> " .. (okC and tostring(retC) or "ERROR"))
+	task.wait(0.5)
+
+	-- SetTier: dikirim BERTAHAP 1..N, bukan sekali dengan nilai akhir.
+	-- Ini meniru menekan tombol naik berulang di UI.
+	local tier = math.clamp(math.floor(tonumber(cfg.raidTier) or 1), 1, 15)
+	if setTier then
+		logForge(string.format("Raid: SetTier 1..%d", tier))
+		for t = 1, tier do
+			if not raid.running then return "config" end
+			pcall(function() setTier:InvokeServer(t) end)
+			task.wait(0.12)
+		end
+		-- Pastikan nilai akhir terpasang.
+		pcall(function() setTier:InvokeServer(tier) end)
+		task.wait(0.2)
+	else
+		logForge("Raid: remote SetTier tidak ditemukan")
+	end
+
+	-- Activate = menekan tombol Enter di footer party.
+	if activate then
+		logForge("Raid: Activate()")
+		local okA, retA = pcall(function() return activate:InvokeServer() end)
+		logForge("Raid: Activate -> " .. (okA and tostring(retA) or "ERROR"))
+		if okA and retA == false then
+			return "cooldown"
+		end
+	else
+		logForge("Raid: remote Activate tidak ditemukan")
+		return "config"
+	end
+
+	return "ok"
+end
+
+-- Alur penuh: checkpoint -> portal -> masuk.
+-- Dipanggil sekali saat Raid dinyalakan dari pulau utama.
+function raid.entryFlow(token)
+	raid.entryPhase = "checkpoint"
+	setPhase("RAID_CHECKPOINT")
+	setStatus("Raid: menuju checkpoint...")
+
+	if not raid.gotoCheckpoint() then
+		raid.entryPhase = "gagal"
+		logForge("Raid: gagal mencapai checkpoint")
+		return "retry"
+	end
+	if not raid.running or raid.entryToken ~= token then return "aborted" end
+
+	raid.entryPhase = "portal"
+	setPhase("RAID_PORTAL")
+	setStatus("Raid: menuju portal...")
+
+	if not raid.gotoPortal() then
+		raid.entryPhase = "gagal"
+		logForge("Raid: gagal mencapai portal")
+		return "retry"
+	end
+	if not raid.running or raid.entryToken ~= token then return "aborted" end
+
+	raid.entryPhase = "masuk"
+	setPhase("RAID_DAFTAR")
+	setStatus("Raid: memilih tier " .. tostring(cfg.raidTier) .. "...")
+
+	local res = raid.enterParty()
+	if res == "ok" then
+		raid.entryPhase = "selesai"
+		logForge("Raid: entry selesai, menunggu teleport arena")
+		setStatus("Raid: masuk arena, menunggu teleport...")
+		return "ok"
+	end
+	raid.entryPhase = "gagal"
+	return res
+end
+
+-- ------------------------------------------------------------
 -- CARI TOMBOL GUI RAID
 -- ------------------------------------------------------------
 -- Jalur ini TERVERIFIKASI dari log pemain:
@@ -3099,7 +3372,7 @@ end
 -- Pencarian dibatasi ke RaidRewards saja, TIDAK menelusuri seluruh
 -- PlayerGui — PlayerGui The Forge berisi ratusan elemen dan menelusuri
 -- semuanya tiap tick adalah penyebab lag.
-local function raidFindRewardsButton(name)
+function raid.findRewardsButton(name)
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
 	if not pg then return nil end
 
@@ -3123,7 +3396,7 @@ local function raidFindRewardsButton(name)
 end
 
 -- Apakah layar hadiah raid masih tampil? Dasar untuk menentukan berhasil.
-local function raidRewardsVisible()
+function raid.rewardsVisible()
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
 	if not pg then return false end
 	return pg:FindFirstChild("RaidRewards", true) ~= nil
@@ -3131,7 +3404,7 @@ end
 
 -- Klik tombol GUI dengan dua cara: sinyal, lalu VIM di tengah tombol.
 -- Tidak memakai mouse OS.
-local function raidClickButton(btn)
+function raid.clickButton(btn)
 	if not btn then return false end
 
 	-- a) Picu sinyal klik tanpa input mouse sama sekali.
@@ -3163,8 +3436,8 @@ local function raidClickButton(btn)
 	return true
 end
 
-local function raidRetryButtonVisible()
-	return raidFindRewardsButton("Retry") ~= nil
+function raid.retryButtonVisible()
+	return raid.findRewardsButton("Retry") ~= nil
 end
 
 -- ------------------------------------------------------------
@@ -3185,19 +3458,19 @@ end
 --
 -- RaidRestarted adalah penanda sukses paling andal. Kita pasang listener
 -- sekali saja (lazy), tidak memindai berulang.
-local retrySignals = { restarted = false, hooked = false, conns = {} }
+raid.retrySignals = { restarted = false, hooked = false, conns = {} }
 
-local function raidHookRetrySignals()
-	if retrySignals.hooked then return end
-	retrySignals.hooked = true
+function raid.hookRetrySignals()
+	if raid.retrySignals.hooked then return end
+	raid.retrySignals.hooked = true
 
 	local function tryConnect(obj)
 		if not obj or not obj:IsA("RemoteEvent") then return end
 		local ok = pcall(function()
 			local c = obj.OnClientEvent:Connect(function()
-				retrySignals.restarted = true
+				raid.retrySignals.restarted = true
 			end)
-			table.insert(retrySignals.conns, c)
+			table.insert(raid.retrySignals.conns, c)
 		end)
 		return ok
 	end
@@ -3224,7 +3497,7 @@ local function raidHookRetrySignals()
 	end
 
 	logForge("Retry: listener RaidRestarted terpasang (" ..
-		#retrySignals.conns .. " koneksi)")
+		#raid.retrySignals.conns .. " koneksi)")
 end
 
 -- Mulai hitungan retry. Dipanggil saat mati atau selesai wave terakhir.
@@ -3234,14 +3507,14 @@ end
 --   2. Tunggu N detik (diatur slider "Jeda Retry").
 --   3. Entry ulang lewat Vote("Retry").
 --   4. Bila entry gagal (tidak ada RaidRestarted) -> GoToIsland.
-local function raidBeginRetry(reason)
+function raid.beginRetry(reason)
 	if not cfg.raidRetry then
 		raid.retryPhase = "off"
 		return
 	end
 	raid.retryPhase = "voting"
 	-- Penanda waktu belum dimulai: jeda baru dihitung setelah layar hasil
-	-- benar-benar muncul (di raidStepRetry).
+	-- benar-benar muncul (di raid.stepRetry).
 	raid.retryTryAt = 0
 	raid.retryDeadline = 0
 	raid.retryWindowEnd = 0
@@ -3249,7 +3522,7 @@ local function raidBeginRetry(reason)
 	raid.retrySentAt = 0
 	raid.retryGoneAt = nil
 
-	pcall(raidHookRetrySignals)
+	pcall(raid.hookRetrySignals)
 	setStatus(string.format("Raid %s, tunggu reward %.0fs",
 		reason, tonumber(cfg.retryDelay) or 8))
 	logForge(string.format("Raid %s, retry %s detik setelah layar hasil muncul",
@@ -3258,7 +3531,7 @@ end
 
 -- Dipanggil tiap tick saat retryPhase == "voting".
 -- Mengembalikan "waiting" | "retried" | "exhausted".
-local function raidStepRetry()
+function raid.stepRetry()
 	if raid.retryPhase ~= "voting" then return "idle" end
 
 	local now = os.clock()
@@ -3276,9 +3549,9 @@ local function raidStepRetry()
 		local char = LocalPlayer and LocalPlayer.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local alive = hum and hum.Health > 0
-		local rewardsGone = not raidRewardsVisible()
+		local rewardsGone = not raid.rewardsVisible()
 
-		if retrySignals.restarted and alive and rewardsGone then
+		if raid.retrySignals.restarted and alive and rewardsGone then
 			raid.retryPhase = "done"
 			logForge("Raid: entry ulang berhasil (layar hilang + karakter hidup)")
 			return "retried"
@@ -3290,7 +3563,7 @@ local function raidStepRetry()
 	-- Layar ini menampilkan reward satu per satu. Jeda retry harus
 	-- dihitung SEJAK layar muncul, bukan sejak karakter mati. Kalau
 	-- dihitung sejak mati, jeda bisa habis sebelum reward tampil.
-	local screenUp = raidRewardsVisible() or raidFindRewardsButton("Retry") ~= nil
+	local screenUp = raid.rewardsVisible() or raid.findRewardsButton("Retry") ~= nil
 	if not screenUp then
 		setStatus("Raid: menunggu layar hasil muncul")
 		return "waiting"
@@ -3310,7 +3583,7 @@ local function raidStepRetry()
 	end
 
 	-- Layar hadiah sudah tidak ada? Berarti raid sudah restart / keluar.
-	if not raidRewardsVisible() then
+	if not raid.rewardsVisible() then
 		raid.retryPhase = "done"
 		logForge("Raid: layar hadiah hilang, entry ulang selesai")
 		return "retried"
@@ -3383,7 +3656,7 @@ local function raidStepRetry()
 	return "waiting"
 end
 
-local function raidSetupHover(root)
+function raid.setupHover(root)
 	if raid.alignPos and (not raid.alignPos.Parent or raid.alignPos.Parent ~= root) then
 		raidClearHover()
 	end
@@ -3414,7 +3687,7 @@ local function raidSetupHover(root)
 	raid.alignOri.Parent = root
 end
 
-local function raidEnableNoclip()
+function raid.enableNoclip()
 	if raid.noclipConn then return end
 
 	-- Noclip TIDAK memakai GetDescendants() tiap frame.
@@ -3438,7 +3711,7 @@ local function raidEnableNoclip()
 	end)
 end
 
-local function raidDisableNoclip()
+function raid.disableNoclip()
 	if raid.noclipConn then
 		pcall(function() raid.noclipConn:Disconnect() end)
 		raid.noclipConn = nil
@@ -3460,7 +3733,7 @@ end
 -- karakter berdiam diri di wave 5+ lalu mati.
 --
 -- Sekarang dummy dikenali dari NAMANYA, bukan dari HP.
-local function raidIsDummy(name)
+function raid.isDummy(name)
 	local n = string.lower(name)
 	return string.find(n, "dummy", 1, true) ~= nil
 		or string.find(n, "training", 1, true) ~= nil
@@ -3478,8 +3751,8 @@ end
 --   Workspace         (anak langsung, untuk kasus mob di root)
 -- Bila tidak ditemukan, baru jatuh ke pemindaian penuh sebagai upaya
 -- terakhir — dan itu pun dibatasi maksimal sekali tiap 2 detik.
-local MOB_FOLDERS = { "Living", "Mobs", "Mob", "Enemies", "Monsters" }
-local lastFullScanAt = 0
+raid.mobFolders = { "Living", "Mobs", "Mob", "Enemies", "Monsters" }
+raid.lastFullScanAt = 0
 -- ---------- PEMBACA WAVE DARI GAME ----------
 
 -- ---------- HITUNG MOB (DASAR WAVE) ----------
@@ -3494,7 +3767,7 @@ local lastFullScanAt = 0
 -- sering tidak ketemu karena teksnya beda / belum tampil.
 
 -- Hitung mob hidup dalam radius. Tidak memilih target, hanya menghitung.
-local function raidCountMobs(rootPos, radius)
+function raid.countMobs(rootPos, radius)
 	local count = 0
 	local function scan(container)
 		if not container then return end
@@ -3502,7 +3775,7 @@ local function raidCountMobs(rootPos, radius)
 			if obj:IsA("Model") and obj ~= LocalPlayer.Character then
 				local hum = obj:FindFirstChildOfClass("Humanoid")
 				local part = obj:FindFirstChild("Head") or obj:FindFirstChild("HumanoidRootPart")
-				if hum and part and hum.Health > 0 and not raidIsDummy(obj.Name) then
+				if hum and part and hum.Health > 0 and not raid.isDummy(obj.Name) then
 					local lower = string.lower(obj.Name)
 					for _, kw in ipairs(RAID_KEYWORDS) do
 						if string.find(lower, kw, 1, true) then
@@ -3515,7 +3788,7 @@ local function raidCountMobs(rootPos, radius)
 		end
 	end
 
-	for _, folderName in ipairs(MOB_FOLDERS) do
+	for _, folderName in ipairs(raid.mobFolders) do
 		scan(workspace:FindFirstChild(folderName))
 	end
 	if count == 0 then
@@ -3525,13 +3798,13 @@ local function raidCountMobs(rootPos, radius)
 end
 
 
-local function raidScanContainer(container, rootPos, radius, best, bestDist)
+function raid.scanContainer(container, rootPos, radius, best, bestDist)
 	if not container then return best, bestDist end
 	for _, obj in ipairs(container:GetChildren()) do
 		if obj:IsA("Model") then
 			local hum = obj:FindFirstChildOfClass("Humanoid")
 			local part = obj:FindFirstChild("Head") or obj:FindFirstChild("HumanoidRootPart")
-			if hum and part and hum.Health > 0 and not raidIsDummy(obj.Name) then
+			if hum and part and hum.Health > 0 and not raid.isDummy(obj.Name) then
 				local lower = string.lower(obj.Name)
 				local isTarget = false
 				for _, kw in ipairs(RAID_KEYWORDS) do
@@ -3556,32 +3829,32 @@ local function raidScanContainer(container, rootPos, radius, best, bestDist)
 	return best, bestDist
 end
 
-local function raidFindMob(rootPos, radius)
+function raid.findMob(rootPos, radius)
 	local best, bestDist = nil, radius
 
 	-- 1. Folder khusus mob (cepat, biasanya cukup).
-	for _, folderName in ipairs(MOB_FOLDERS) do
+	for _, folderName in ipairs(raid.mobFolders) do
 		local folder = workspace:FindFirstChild(folderName)
 		if folder then
-			best, bestDist = raidScanContainer(folder, rootPos, radius, best, bestDist)
+			best, bestDist = raid.scanContainer(folder, rootPos, radius, best, bestDist)
 		end
 	end
 	if best then return best end
 
 	-- 2. Anak langsung workspace (mob yang tidak di dalam folder).
-	best, bestDist = raidScanContainer(workspace, rootPos, radius, best, bestDist)
+	best, bestDist = raid.scanContainer(workspace, rootPos, radius, best, bestDist)
 	if best then return best end
 
 	-- 3. Pemindaian penuh, maksimal tiap 2 detik.
 	local now = os.clock()
-	if now - lastFullScanAt < 2 then return nil end
-	lastFullScanAt = now
+	if now - raid.lastFullScanAt < 2 then return nil end
+	raid.lastFullScanAt = now
 
 	for _, obj in ipairs(workspace:GetDescendants()) do
 		if obj:IsA("Model") and obj ~= LocalPlayer.Character then
 			local hum = obj:FindFirstChildOfClass("Humanoid")
 			local part = obj:FindFirstChild("Head") or obj:FindFirstChild("HumanoidRootPart")
-			if hum and part and hum.Health > 0 and not raidIsDummy(obj.Name) then
+			if hum and part and hum.Health > 0 and not raid.isDummy(obj.Name) then
 				local lower = string.lower(obj.Name)
 				local isTarget = false
 				for _, kw in ipairs(RAID_KEYWORDS) do
@@ -3607,7 +3880,7 @@ local function raidFindMob(rootPos, radius)
 end
 
 -- Serangan memakai jalur yang sama dengan Asura: Activate + remote + VIM.
-local function raidAttackOnce(mob)
+function raid.attackOnce(mob)
 	local tool = weapon.held()
 	if not tool then return end
 	pcall(function() tool:Activate() end)
@@ -3635,9 +3908,9 @@ local function raidAttackOnce(mob)
 end
 
 -- Mode standby: karakter berdiri di tanah, hover dilepas, senjata turun.
-local function raidStandby(root, hum)
+function raid.standbyUnit(root, hum)
 	raidClearHover()
-	raidDisableNoclip()
+	raid.disableNoclip()
 	if hum then
 		hum.PlatformStand = false
 		hum.AutoRotate = true
@@ -3651,11 +3924,11 @@ local function raidStandby(root, hum)
 	end
 end
 
-local function raidStopAttack()
+function raid.stopAttack()
 	raid.attacking = false
 end
 
-local function raidStartAttack()
+function raid.startAttack()
 	if raid.attacking then return end
 	raid.attacking = true
 	task.spawn(function()
@@ -3663,7 +3936,7 @@ local function raidStartAttack()
 			local mob = raid.target
 			local mh = mob and mob:FindFirstChildOfClass("Humanoid")
 			if not mob or not mob.Parent or not mh or mh.Health <= 0 then break end
-			raidAttackOnce(mob)
+			raid.attackOnce(mob)
 			task.wait(0.25)
 		end
 		raid.attacking = false
@@ -3671,7 +3944,7 @@ local function raidStartAttack()
 end
 
 -- Satu langkah raid. Mengembalikan nama keadaan untuk log/status.
-local function raidStep(token)
+function raid.step(token)
 	local char = LocalPlayer and LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -3685,21 +3958,21 @@ local function raidStep(token)
 	-- retry tidak pernah terpicu. Itulah sebabnya Auto Retry menyala tapi
 	-- tidak melakukan apa pun.
 	if not char or not hum or not root then
-		raidStopAttack()
+		raid.stopAttack()
 		raidClearHover()
-		raidDisableNoclip()
+		raid.disableNoclip()
 		raid.target = nil
 		if raid.retryPhase == "idle" and os.clock() >= (raid.retryCooldownAt or 0) then
-			raidBeginRetry("karakter hilang/mati")
+			raid.beginRetry("karakter hilang/mati")
 		end
 		return "dead"
 	end
 
 	-- Karakter mati: berhenti menyerang & melayang, kembali standby.
 	if hum.Health <= 0 then
-		raidStopAttack()
+		raid.stopAttack()
 		raidClearHover()
-		raidDisableNoclip()
+		raid.disableNoclip()
 		raid.target = nil
 		-- Mulai hitungan retry sekali saja (bukan tiap tick).
 		--
@@ -3707,7 +3980,7 @@ local function raidStep(token)
 		-- hidup seketika. Tanpa jeda ini, raidStep melihat "mati" lagi dan
 		-- langsung memicu retry kedua pada detik yang sama.
 		if raid.retryPhase == "idle" and os.clock() >= (raid.retryCooldownAt or 0) then
-			raidBeginRetry("karakter mati")
+			raid.beginRetry("karakter mati")
 		end
 		return "dead"
 	end
@@ -3720,7 +3993,7 @@ local function raidStep(token)
 	--
 	-- Tidak lagi membaca teks "Wave N" di UI, yang sering gagal karena
 	-- labelnya beda atau belum muncul.
-	local mobCount = raidCountMobs(root.Position, cfg.scanRadius)
+	local mobCount = raid.countMobs(root.Position, cfg.scanRadius)
 
 	if mobCount > 0 then
 		-- Ada mob: catat bahwa wave ini memang punya isi.
@@ -3747,17 +4020,17 @@ local function raidStep(token)
 		-- Akibatnya mob terakhir tidak pernah diserang dan vote retry
 		-- ditolak server karena raid belum berakhir.
 		if raid.wave >= raid.maxWave then
-			raidStopAttack()
-			raidStandby(root, hum)
+			raid.stopAttack()
+			raid.standbyUnit(root, hum)
 			raid.target = nil
 			if raid.retryPhase == "idle" then
-				raidBeginRetry("selesai wave akhir")
+				raid.beginRetry("selesai wave akhir")
 			end
 			return "done"
 		end
 
 		raid.gapUntil = os.clock() + raid.waveGap
-		raidStopAttack()
+		raid.stopAttack()
 		raid.target = nil
 	end
 
@@ -3768,8 +4041,8 @@ local function raidStep(token)
 	-- Setelah jeda habis, wave naik satu dan pemindaian dimulai lagi.
 	if raid.gapUntil > 0 then
 		local left = raid.gapUntil - os.clock()
-		raidStandby(root, hum)
-		raidStopAttack()
+		raid.standbyUnit(root, hum)
+		raid.stopAttack()
 		raid.target = nil
 		if left <= 0 then
 			raid.gapUntil = 0
@@ -3788,7 +4061,7 @@ local function raidStep(token)
 	if raid.target then
 		local mh = raid.target:FindFirstChildOfClass("Humanoid")
 		if not raid.target.Parent or not mh or mh.Health <= 0 then
-			raidStopAttack()
+			raid.stopAttack()
 			raid.target = nil
 		end
 	end
@@ -3797,7 +4070,7 @@ local function raidStep(token)
 	local now = os.clock()
 	if not raid.target and now - raid.lastSearchAt >= raid.scanInterval then
 		raid.lastSearchAt = now
-		local found = raidFindMob(root.Position, cfg.scanRadius)
+		local found = raid.findMob(root.Position, cfg.scanRadius)
 		if found then
 			raid.target = found
 			logForge(string.format("Raid target: %s (wave %d)", found.Name, raid.wave))
@@ -3805,14 +4078,14 @@ local function raidStep(token)
 	end
 
 	if raid.target then
-		raidEnableNoclip()
+		raid.enableNoclip()
 		pcall(function() weapon.equip() end)
 
 		local mh = raid.target:FindFirstChildOfClass("Humanoid")
 		local part = raid.target:FindFirstChild("HumanoidRootPart")
 			or raid.target:FindFirstChild("Head")
 		if not mh or not part or mh.Health <= 0 then
-			raidStopAttack()
+			raid.stopAttack()
 			raid.target = nil
 			return "retarget"
 		end
@@ -3821,7 +4094,7 @@ local function raidStep(token)
 		local height = math.clamp(cfg.glideHeight, 0, 40)
 		local goal = mobPos + Vector3.new(0, height, 1.5)
 
-		raidSetupHover(root)
+		raid.setupHover(root)
 		hum.PlatformStand = true
 		hum.AutoRotate = false
 		raid.alignPos.MaxVelocity = math.clamp(cfg.glideSpeed, 5, 400)
@@ -3840,7 +4113,7 @@ local function raidStep(token)
 		if dist <= tolerance then
 			setStatus(string.format("Raid serang %s (wave %d/%d)",
 				raid.target.Name, raid.wave, raid.maxWave))
-			raidStartAttack()
+			raid.startAttack()
 			return "attack"
 		end
 
@@ -3852,10 +4125,10 @@ local function raidStep(token)
 	-- Tidak ada mob sama sekali.
 	-- Wave dihitung di awal raidStep. Di sini cukup standby di tanah dan
 	-- tunggu jeda selesai; wave akan naik saat jeda habis.
-	raidStopAttack()
+	raid.stopAttack()
 	raid.target = nil
 	raid.standby = true
-	raidStandby(root, hum)
+	raid.standbyUnit(root, hum)
 
 	-- Mendarat rapi bila masih melayang.
 	local hit = nil
@@ -3920,6 +4193,58 @@ function raidStart()
 	pcall(persist.save, "raid")
 	pcall(persist.queueRejoin)
 
+	-- ------------------------------------------------------------
+	-- RUTE MASUK ARENA (hanya bila belum di dalam arena)
+	-- ------------------------------------------------------------
+	-- Kalau bos/mob sudah terlihat, karakter sudah di arena: lewati rute.
+	-- Kalau belum, jalankan checkpoint -> portal -> CreateParty/SetTier/
+	-- Activate, lalu tunggu server memindahkan ke arena.
+	task.spawn(function()
+		task.wait(1)
+		if not raid.running or raid.token ~= myToken then return end
+
+		local root = getRoot()
+		local bossHere = root and findBoss(root.Position, cfg.scanRadius)
+
+		if bossHere then
+			logForge("Raid: sudah di arena (bos terlihat), lewati rute masuk")
+			return
+		end
+
+		raid.entryToken = raid.entryToken + 1
+		local entryTok = raid.entryToken
+
+		local res = raid.entryFlow(entryTok)
+		if not raid.running or raid.token ~= myToken then return end
+
+		if res == "ok" then
+			-- Server akan memindahkan karakter ke arena. Beri waktu.
+			logForge("Raid: menunggu teleport ke arena...")
+			local waited = 0
+			while waited < 25 and raid.running and raid.token == myToken do
+				local r2 = getRoot()
+				if r2 and findBoss(r2.Position, cfg.scanRadius) then
+					logForge("Raid: bos terlihat, mulai bertarung")
+					return
+				end
+				task.wait(0.5)
+				waited = waited + 0.5
+			end
+			if waited >= 25 then
+				logForge("Raid: arena tidak terdeteksi setelah 25 detik")
+				setStatus("Raid: arena tidak terdeteksi")
+			end
+		elseif res == "cooldown" then
+			logForge("Raid: Activate ditolak (cooldown/tiket habis)")
+			setStatus("Raid: cooldown atau tiket habis")
+			raid.running = false
+		elseif res == "config" then
+			logForge("Raid: remote party tidak lengkap, berhenti")
+			setStatus("Raid: PartyService tidak siap")
+			raid.running = false
+		end
+	end)
+
 	task.spawn(function()
 		local lastLogged = nil
 		while raid.running and raid.token == myToken and gui.Parent do
@@ -3927,7 +4252,7 @@ function raidStart()
 			-- raidStep akan terus mengembalikan "dead"/"done", dan kita
 			-- tidak ingin terus memicu beginRetry.
 			if raid.retryPhase == "voting" then
-				local okR, res = pcall(raidStepRetry)
+				local okR, res = pcall(raid.stepRetry)
 				if not okR then
 					logForge("Raid retry error: " .. tostring(res))
 				elseif res == "retried" then
@@ -3956,7 +4281,7 @@ function raidStart()
 				end
 				task.wait(raid.tick)
 			else
-				local ok, state = pcall(raidStep, myToken)
+				local ok, state = pcall(raid.step, myToken)
 				if not ok then
 					logForge("Raid error: " .. tostring(state))
 				elseif state == "dead" then
@@ -3988,7 +4313,7 @@ function raidStart()
 		end
 
 		raidClearHover()
-		raidDisableNoclip()
+		raid.disableNoclip()
 		raid.target = nil
 		raid.attacking = false
 		raid.retryPhase = "idle"
@@ -4010,7 +4335,7 @@ function raidStop()
 	local char = LocalPlayer and LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	raidClearHover()
-	raidDisableNoclip()
+	raid.disableNoclip()
 	if hum then
 		hum.PlatformStand = false
 		hum.AutoRotate = true
@@ -4020,7 +4345,7 @@ function raidStop()
 	logForge("Raid dihentikan")
 end
 
-local function ensureLoop()
+function raid.ensureAsuraLoop()
 	if RUNNING then return end
 
 	-- Sama seperti Raid: satu mesin hover pada satu karakter.
@@ -4083,7 +4408,7 @@ local function ensureLoop()
 	end)
 end
 
-local function stopLoop()
+function raid.stopAsuraLoop()
 	-- STOP darurat harus mematikan KEDUA mesin (Asura dan Raid),
 	-- karena keduanya bisa berjalan bersamaan tanpa disadari.
 	if raidStop then pcall(raidStop) end
@@ -4101,8 +4426,8 @@ local function stopLoop()
 	pcall(persist.clear)
 end
 
-arenaStart = ensureLoop
-arenaStop = stopLoop
+arenaStart = raid.ensureAsuraLoop
+arenaStop = raid.stopAsuraLoop
 
 -- ===== MULAI =====
 setPage("General")
@@ -4141,7 +4466,7 @@ pcall(persist.queueRejoin)
 -- padahal pemain sedang menyalakan Raid.
 --
 -- Default sekarang: hanya pulihkan pengaturan, jangan nyalakan mesin.
-local function persistRestoreSettings(st)
+function persist.restoreSettings(st)
 	if tonumber(st.tier) then cfg.tier = tonumber(st.tier) end
 	if tonumber(st.raidTier) then cfg.raidTier = tonumber(st.raidTier) end
 	if tonumber(st.height) then cfg.glideHeight = tonumber(st.height) end
@@ -4161,7 +4486,7 @@ task.spawn(function()
 	-- Abaikan state yang ditulis oleh sesi ini sendiri.
 	if st.session == persist.session then return end
 
-	persistRestoreSettings(st)
+	persist.restoreSettings(st)
 
 	-- Auto-resume SADAR PLACE.
 	--
