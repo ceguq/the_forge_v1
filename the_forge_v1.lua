@@ -3488,6 +3488,108 @@ function raid.retryButtonVisible()
 end
 
 -- ------------------------------------------------------------
+-- BACA RAID TICKET DARI MENU INVENTORY (Stash)
+-- ------------------------------------------------------------
+-- Sumber data sama dengan alat scan: PlayerGui.Menu.Frame.Frame.Menus.Stash.
+-- Setiap item punya TextLabel "ItemName" dan "Quantity" di parent yang sama.
+-- Nama dibandingkan tanpa spasi/garis bawah, supaya "Raid Ticket" dan
+-- "RaidTicket" sama-sama cocok.
+--
+-- Nilai balik:
+--   angka  -> jumlah tiket yang dimiliki
+--   nil    -> tidak terbaca (Stash tertutup / item belum dirender)
+--
+-- CATATAN PENTING: game hanya membuat slot untuk tab yang sedang aktif.
+-- Kalau tiket ada di tab yang belum dibuka, itemnya belum ada di PlayerGui
+-- dan tidak bisa dibaca. Ini batasan game, bukan bug script.
+local stashRef = nil
+
+function raid.findStash()
+	if stashRef and stashRef.Parent then
+		return stashRef
+	end
+	stashRef = nil
+
+	local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+	if not pg then return nil end
+
+	-- FindFirstChild berantai, bukan pg.Menu.Frame.Frame... .
+	-- Cara ini tidak error bila salah satu node tidak ada, dan tetap
+	-- bekerja di Roblox maupun di harness uji.
+	local node = nil
+	pcall(function()
+		node = pg
+			:FindFirstChild("Menu")
+		if node then node = node:FindFirstChild("Frame") end
+		if node then node = node:FindFirstChild("Frame") end
+		if node then node = node:FindFirstChild("Menus") end
+		if node then node = node:FindFirstChild("Stash") end
+	end)
+	if not node then return nil end
+
+	stashRef = node
+	return node
+end
+
+-- Parse teks Quantity: "4" / "4/7" / "x4" / "1,234" / "1.2K".
+-- Untuk "4/7" diambil angka pertama (dimiliki).
+function raid.parseQty(text)
+	local s = tostring(text or "")
+
+	-- Sufiks satuan, mis. "1.2K".
+	local suffix = string.lower(s):match("([kmb])%s*$")
+	if suffix then
+		s = string.gsub(s, "[KkMmBb]%s*$", "")
+		s = string.gsub(s, ",", ".")
+		local num = string.match(s, "%d+%.?%d*")
+		local n = num and tonumber(num)
+		if not n then return nil end
+		local mult = ({ k = 1e3, m = 1e6, b = 1e9 })[suffix] or 1
+		return math.floor(n * mult)
+	end
+
+	-- Buang pemisah ribuan berpola 3 digit.
+	for _ = 1, 3 do
+		local before = s
+		s = string.gsub(s, "(%d),(%d%d%d)", "%1%2")
+		if s == before then break end
+	end
+	s = string.gsub(s, "(%d)%.(%d%d%d)", "%1%2")
+
+	-- Angka pertama. "/7" diabaikan.
+	local num = string.match(s, "%d+%.?%d*")
+	local n = num and tonumber(num)
+	if not n then return nil end
+	return math.floor(n)
+end
+
+-- Baca jumlah Raid Ticket. Kembalikan angka, atau nil bila tidak terbaca.
+function raid.readTicket()
+	local stash = raid.findStash()
+	if not stash then
+		return nil, "stash"
+	end
+
+	for _, obj in ipairs(stash:GetDescendants()) do
+		if obj.Name == "ItemName" and obj:IsA("TextLabel") then
+			local name = string.lower((obj.Text or ""):gsub("[%s_]", ""))
+			if name:find("raidticket", 1, true) then
+				local parent = obj.Parent
+				if parent then
+					local qty = parent:FindFirstChild("Quantity", true)
+					if qty and qty:IsA("TextLabel") then
+						local n = raid.parseQty(qty.Text)
+						if n then return n end
+					end
+				end
+			end
+		end
+	end
+
+	return nil, "item"
+end
+
+-- ------------------------------------------------------------
 -- PENANDA SUKSES RETRY (dari log nyata)
 -- ------------------------------------------------------------
 -- Log pemain membuktikan urutan ini:
@@ -4239,6 +4341,22 @@ function raidStart()
 		local has = weapon.hasToolActivated and weapon.hasToolActivated()
 		logForge(has and "Diagnosa: remote ToolActivated DITEMUKAN"
 			or "Diagnosa: remote ToolActivated TIDAK ADA")
+	end)
+
+	-- Diagnostik tiket: buktikan apakah Stash bisa dibaca tanpa dibuka.
+	-- Nanti angka ini yang menentukan Auto Raid: farm Asura atau berangkat.
+	task.spawn(function()
+		task.wait(1)
+		local n, why = raid.readTicket()
+		if n then
+			logForge("Tiket: " .. tostring(n))
+			if setTiketText then
+				setTiketText(string.format("%d / %d", n, cfg.targetTiket or 7))
+			end
+		else
+			logForge("Tiket: tidak terbaca (" .. tostring(why) .. ")")
+			if setTiketText then setTiketText("-") end
+		end
 	end)
 
 	-- Simpan mode + antrekan script agar setelah pindah place
