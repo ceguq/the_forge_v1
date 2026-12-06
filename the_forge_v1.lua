@@ -350,7 +350,7 @@ end
 -- HARUS didefinisikan lebih awal (sebelum UI dibangun), karena kontrol
 -- panel memakai nilai cfg sebagai nilai awal. Dulu fungsi ini baru
 -- didefinisikan di akhir file sehingga pemulihan terjadi SETELAH panel
--- jadi — akibatnya panel selalu menampilkan default dan pilihanmu
+-- jadi â€”Â akibatnya panel selalu menampilkan default dan pilihanmu
 -- seolah hilang setelah teleport.
 function persist.restoreSettings(st)
 	if not st then return end
@@ -1447,23 +1447,21 @@ local function selectRow(page, name, options, default)
 end
 
 -- ------------------------------------------------------------
--- DROPDOWN (menu pilihan yang benar-benar turun)
+-- PEMILIH MODAL (untuk daftar pilihan yang panjang)
 -- ------------------------------------------------------------
--- Berbeda dari selectRow (panah kiri/kanan), widget ini membuka daftar
--- pilihan. Dipakai untuk memilih batu rune, yang jumlahnya bisa banyak
--- dan namanya panjang.
+-- Riwayat bug nyata dari dua percobaan sebelumnya (screenshot pemain):
+--   1. Panel dipasang di `win`  -> meleset menimpa kartu KONTROL.
+--   2. Panel dipasang di `gui` dengan koordinat layar -> tetap terlihat
+--      melayang di atas kartu lain, karena baris berada di dalam
+--      ScrollingFrame: posisi baris bisa berubah saat digulir, dan
+--      koordinat layar tidak mengikuti isi halaman yang tergulir.
 --
--- BUG NYATA (laporan pemain, screenshot):
---   Panel dropdown muncul sebagai overlay MENIMPA kartu KONTROL, bukan
---   di bawah barisnya. Penyebabnya: panel dipasang di dalam `win`.
---   `win` memakai ClipsDescendants = true dan memiliki UIPadding/posisi
---   sendiri, sehingga koordinat relatif dihitung dari dalam window —
---   bukan dari layar. Akibatnya panel bergeser jauh dari barisnya.
---
--- Perbaikan: panel dipasang di `gui` (root ScreenGui) dengan koordinat
--- ABSOLUT layar. Dengan begitu posisinya selalu tepat di bawah baris,
--- tidak terpotong ClipsDescendants, dan tidak terpengaruh scroll.
-local dropdownOpen = nil   -- hanya satu dropdown terbuka pada satu waktu
+-- Daripada mengejar posisi baris (rapuh, bergantung scroll/layout), daftar
+-- pilihan ditampilkan sebagai MODAL TERPUSAT di layar. Modal selalu
+-- berada di tengah, tidak bergantung posisi baris, dan tidak menimpa
+-- sesuatu secara tidak sengaja. Ini pola yang sama dipakai forgescript
+-- untuk menu panjang.
+local dropdownOpen = nil
 
 local function closeAllDropdowns()
 	if dropdownOpen then
@@ -1473,6 +1471,97 @@ local function closeAllDropdowns()
 	end
 end
 
+local function modalPicker(title, options, current, onPick)
+	-- Latar gelap: klik di sini menutup modal.
+	local shade = new("TextButton", {
+		Parent = gui, Text = "", BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+		BackgroundTransparency = 0.45, Size = UDim2.fromScale(1, 1),
+		ZIndex = 300,
+	})
+
+	local vp2 = viewport()
+	local w = math.min(320, math.max(220, (vp2 and vp2.X or 400) - 80))
+	local rows = math.max(1, #options)
+	local listH = math.min(rows * 34, 260)
+	local h = listH + 78
+
+	local box = new("Frame", {
+		Parent = shade, AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(w, h),
+		BackgroundColor3 = C.panel, ZIndex = 301,
+	})
+	corner(box, 12)
+	stroke(box, C.line, 1)
+	new("UIPadding", {
+		Parent = box, PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
+		PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10),
+	})
+
+	label(box, string.upper(title), 10, C.muted, true, {
+		Size = UDim2.new(1, 0, 0, 16), ZIndex = 302,
+	})
+
+	local closeBtn = new("TextButton", {
+		Parent = box, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0),
+		Size = UDim2.fromOffset(20, 20), BackgroundTransparency = 1, Text = "x",
+		Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = C.muted,
+		ZIndex = 303,
+	})
+
+	local listFrame = new("ScrollingFrame", {
+		Parent = box, Position = UDim2.fromOffset(0, 26),
+		Size = UDim2.fromOffset(w - 20, listH), BackgroundTransparency = 1,
+		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 3,
+		ScrollBarImageColor3 = C.line, ZIndex = 302,
+	})
+	new("UIListLayout", {
+		Parent = listFrame, Padding = UDim.new(0, 4),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	})
+
+	local function close()
+		shade:Destroy()
+		if dropdownOpen == close then dropdownOpen = nil end
+	end
+
+	for i, text in ipairs(options) do
+		local isCurrent = (tostring(text) == tostring(current))
+		local btn = new("TextButton", {
+			Parent = listFrame, LayoutOrder = i,
+			BackgroundColor3 = isCurrent and C.hover or C.card,
+			Text = tostring(text), Font = isCurrent and Enum.Font.GothamBold or Enum.Font.GothamMedium,
+			TextSize = 12, TextColor3 = isCurrent and C.accent or C.ink,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Size = UDim2.new(1, 0, 0, 30), ZIndex = 303,
+		})
+		corner(btn, 6)
+		new("UIPadding", {Parent = btn, PaddingLeft = UDim.new(0, 8)})
+		hover(btn, btn, isCurrent and C.hover or C.card, C.hover)
+		track(btn.MouseButton1Click:Connect(function()
+			close()
+			onPick(tostring(text))
+		end))
+	end
+
+	if #options == 0 then
+		label(listFrame, "(kosong)", 12, C.muted, false, {
+			Size = UDim2.new(1, 0, 0, 28), ZIndex = 303,
+		})
+	end
+
+	track(closeBtn.MouseButton1Click:Connect(close))
+	track(shade.MouseButton1Click:Connect(function()
+		-- Klik di luar kotak menutup modal.
+		close()
+	end))
+
+	dropdownOpen = close
+	return close
+end
+
+-- Baris dropdown: tampil seperti baris biasa, tetapi membuka modal.
 local function dropdownRow(page, name, onOpen)
 	local row = rowBase(page, "TextButton")
 	row.Text = ""
@@ -1486,134 +1575,44 @@ local function dropdownRow(page, name, onOpen)
 		Size = UDim2.new(0.6, -46, 1, 0), TextXAlignment = Enum.TextXAlignment.Right,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 	})
-	local caret = label(row, "v", 12, C.muted, true, {
+	label(row, "v", 12, C.muted, true, {
 		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
 		Size = UDim2.fromOffset(14, 22), TextXAlignment = Enum.TextXAlignment.Center,
 	})
 
-	local api = { options = {}, value = "", _row = row, _panel = nil, _open = false }
+	local api = { options = {}, value = "", _row = row }
 
-	-- Panel daftar. Dipasang di `gui`, BUKAN di `win`.
-	local panel = new("Frame", {
-		Parent = gui, Visible = false, BackgroundColor3 = C.panel,
-		Size = UDim2.fromOffset(200, 0),
-		ZIndex = 200,
-	})
-	corner(panel, 8)
-	stroke(panel, C.line, 1)
-	new("UIPadding", {
-		Parent = panel, PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6),
-		PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6),
-	})
-	local list = new("ScrollingFrame", {
-		Parent = panel, BackgroundTransparency = 1, BorderSizePixel = 0,
-		Size = UDim2.new(1, 0, 0, 28), CanvasSize = UDim2.new(),
-		AutomaticCanvasSize = Enum.AutomaticSize.Y,
-		ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 3,
-		ScrollBarImageColor3 = C.line, ZIndex = 201,
-	})
-	new("UIListLayout", {
-		Parent = list, Padding = UDim.new(0, 4),
-		SortOrder = Enum.SortOrder.LayoutOrder,
-	})
-	api._panel = panel
-
-	local function close()
-		panel.Visible = false
-		api._open = false
-		caret.Text = "v"
-		if dropdownOpen == close then dropdownOpen = nil end
-	end
-
-	local function pick(text)
+	local function setValue(text)
 		api.value = text or ""
 		val.Text = (api.value == "") and "-" or api.value
-		close()
-		runAction(name, api.value)
 	end
 
-	-- Susun ulang isi panel dari api.options.
 	function api.SetOptions(opts)
 		api.options = opts or {}
-		for _, ch in ipairs(list:GetChildren()) do
-			if ch:IsA("GuiButton") then ch:Destroy() end
-		end
-		if #api.options == 0 then
-			local empty = new("TextButton", {
-				Parent = list, BackgroundTransparency = 1, Text = "(kosong)",
-				Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = C.muted,
-				Size = UDim2.new(1, 0, 0, 28), TextXAlignment = Enum.TextXAlignment.Left,
-				ZIndex = 202,
-			})
-			new("UIPadding", {Parent = empty, PaddingLeft = UDim.new(0, 8)})
-			return
-		end
-		for i, text in ipairs(api.options) do
-			local btn = new("TextButton", {
-				Parent = list, LayoutOrder = i, BackgroundColor3 = C.card,
-				Text = tostring(text), Font = Enum.Font.GothamMedium, TextSize = 12,
-				TextColor3 = C.ink, TextXAlignment = Enum.TextXAlignment.Left,
-				Size = UDim2.new(1, 0, 0, 28), ZIndex = 202,
-			})
-			corner(btn, 6)
-			new("UIPadding", {Parent = btn, PaddingLeft = UDim.new(0, 8)})
-			hover(btn, btn, C.card, C.hover)
-			track(btn.MouseButton1Click:Connect(function() pick(tostring(text)) end))
-		end
 	end
 
-	function api.Set(text)
-		api.value = text or ""
-		val.Text = (api.value == "") and "-" or api.value
-	end
+	function api.Set(text) setValue(text) end
 
 	function api.Get() return api.value end
 
 	track(row.MouseButton1Click:Connect(function()
-		if api._open then close() return end
-
-		-- Tutup dropdown lain lebih dulu.
 		closeAllDropdowns()
 
-		-- Muat isi terbaru bila pemanggil menyediakannya.
 		if onOpen then
 			local ok, opts = pcall(onOpen, api)
 			if ok and type(opts) == "table" then api.SetOptions(opts) end
 		end
 
-		-- Koordinat ABSOLUT layar: row.AbsolutePosition sudah berupa
-		-- piksel layar, dan panel berada di `gui` yang juga memakai
-		-- koordinat layar.
-		local rowPos = row.AbsolutePosition
-		local rowSize = row.AbsoluteSize
-		local vp2 = viewport()
-		local w = math.max(180, rowSize.X - 16)
-		local x = rowPos.X + 8
-		-- Jepit ke dalam layar HANYA bila ukuran viewport benar-benar
-		-- diketahui. Kalau viewport terbaca 0 (mis. GUI belum terpasang),
-		-- menjepit justru melempar panel ke tepi kiri layar.
-		if vp2 and vp2.X > w + 16 then
-			x = math.clamp(x, 4, vp2.X - w - 4)
+		if #api.options == 0 then
+			runAction(name, "")
+			setValue("")
+			return
 		end
-		local y = rowPos.Y + rowSize.Y + 4
 
-		local count = math.max(1, #api.options)
-		local wanted = count * 32 + 12
-		local maxH = 240
-		if vp2 and vp2.Y > 200 then
-			maxH = math.min(240, math.max(80, vp2.Y - y - 8))
-		end
-		local h = math.min(wanted, maxH)
-
-		panel.Size = UDim2.fromOffset(w, h)
-		panel.Position = UDim2.fromOffset(x, y)
-		list.Size = UDim2.new(1, 0, 1, 0)
-		list.CanvasSize = UDim2.new(0, 0, 0, count * 32)
-
-		panel.Visible = true
-		api._open = true
-		dropdownOpen = close
-		caret.Text = "^"
+		modalPicker(name, api.options, api.value, function(text)
+			setValue(text)
+			runAction(name, text)
+		end)
 	end))
 
 	return api
@@ -1955,8 +1954,8 @@ setPage = function(name)
 	for n, p in pairs(pages) do p.Visible = (n == name) end
 	for n, item in pairs(nav) do item.SetActive(n == name) end
 	titleLabel.Text = name
-	-- Panel dropdown menempel pada layar (bukan pada halaman), jadi ia
-	-- tidak ikut tersembunyi saat pindah halaman. Tutup manual.
+	-- Modal pemilih menempel pada layar, bukan pada halaman. Tutup agar
+	-- tidak tertinggal saat pindah halaman.
 	if closeAllDropdowns then closeAllDropdowns() end
 end
 for _, name in ipairs(navOrder) do
@@ -2055,7 +2054,7 @@ buttonRow(pSetting, "Unload UI", unload, true)
 end -- tutup do: isi halaman + monitor
 
 -- ============================================================
--- MESIN ARENA — diadaptasi dari engine Kill Asura `orvix.lua`
+-- MESIN ARENA â€”Â diadaptasi dari engine Kill Asura `orvix.lua`
 -- Mulai aktif saat karakter SUDAH di dalam arena Asura.
 -- ============================================================
 
@@ -2426,7 +2425,7 @@ end
 -- kali dipanggil. Di The Forge, PlayerGui berisi ratusan/ribuan elemen
 -- (announcement, backpack, hotbar, boss bar, dsb). Fungsi ini dipanggil
 -- 4x/detik oleh serangan, jadi pemindaian besar itu berulang terus dan
--- membuat frame tersendat — persis "lag saat membunuh mob".
+-- membuat frame tersendat â€”Â persis "lag saat membunuh mob".
 --
 -- Sekarang hasil pemindaian di-cache 2 detik. Titik klik jarang berubah,
 -- jadi tidak perlu dihitung ulang tiap ayunan.
@@ -3355,7 +3354,7 @@ end
 
 
 -- ============================================================
--- RAID ENGINE — siklus wave berbasis mob
+-- RAID ENGINE â€”Â siklus wave berbasis mob
 -- ------------------------------------------------------------
 -- Alur yang diminta:
 --   1. Di arena raid, pindai mob terdekat.
@@ -3562,7 +3561,7 @@ end
 -- ------------------------------------------------------------
 -- RUTE MASUK RAID
 -- ------------------------------------------------------------
--- Sumber: raid/ALUR_MASUK_RAID.md — sudah diuji dan berhasil.
+-- Sumber: raid/ALUR_MASUK_RAID.md â€”Â sudah diuji dan berhasil.
 --
 -- Tiga fase:
 --   checkpoint : RequestTeleport("Raids")   -> tiba di (200.87, 82.39, -622.09)
@@ -3620,7 +3619,7 @@ end
 --
 -- PENTING: arena Asura berada di PLACE YANG SAMA dengan pulau utama.
 -- Bukti dari log pemain 00:21:10: saat bos Asura fase 2 masih hidup,
--- Stash berhasil terbaca "7/7" — menu itu hanya ada di pulau. Artinya
+-- Stash berhasil terbaca "7/7" â€” menu itu hanya ada di pulau. Artinya
 -- PlaceId TIDAK cukup untuk membedakan pulau dan arena Asura.
 --
 -- JARAK KE PORTAL JUGA TIDAK BISA DIPAKAI.
@@ -3904,7 +3903,7 @@ end
 -- menebak remote RaidService.RF.Vote yang belum terbukti ada.
 --
 -- Pencarian dibatasi ke RaidRewards saja, TIDAK menelusuri seluruh
--- PlayerGui — PlayerGui The Forge berisi ratusan elemen dan menelusuri
+-- PlayerGui â€”Â PlayerGui The Forge berisi ratusan elemen dan menelusuri
 -- semuanya tiap tick adalah penyebab lag.
 function raid.findRewardsButton(name)
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
@@ -4725,7 +4724,7 @@ end
 --   Workspace.Living  (tempat mob/bos biasanya)
 --   Workspace         (anak langsung, untuk kasus mob di root)
 -- Bila tidak ditemukan, baru jatuh ke pemindaian penuh sebagai upaya
--- terakhir — dan itu pun dibatasi maksimal sekali tiap 2 detik.
+-- terakhir â€”Â dan itu pun dibatasi maksimal sekali tiap 2 detik.
 raid.mobFolders = { "Living", "Mobs", "Mob", "Enemies", "Monsters" }
 raid.lastFullScanAt = 0
 -- ---------- PEMBACA WAVE DARI GAME ----------
@@ -5199,7 +5198,7 @@ function raidStart()
 		-- DILEWATI TOTAL; gerbang langsung dibuka.
 		--
 		-- Konsekuensinya karakter harus SUDAH di arena. Kalau dinyalakan
-		-- di pulau, ia hanya standby memindai — bukan teleport. Itu memang
+		-- di pulau, ia hanya standby memindai â€” bukan teleport. Itu memang
 		-- perilaku yang diminta.
 		raid.entryPhase = "selesai"
 		raid.entryDone = true
@@ -5753,7 +5752,7 @@ pcall(persist.queueRejoin)
 -- Bug yang pernah terjadi: auto-resume selalu menyalakan mode terakhir.
 -- Kalau pemain sebelumnya memakai Asura, setiap reload akan menyalakan
 -- Asura lagi. Akibatnya tombol Raid selalu ditolak ("Asura masih
--- berjalan") dan log menampilkan "Gagal mencapai portal" berulang —
+-- berjalan") dan log menampilkan "Gagal mencapai portal" berulang â€”Â
 -- padahal pemain sedang menyalakan Raid.
 --
 -- Default sekarang: hanya pulihkan pengaturan, jangan nyalakan mesin.
