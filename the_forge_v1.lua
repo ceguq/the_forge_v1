@@ -350,7 +350,7 @@ end
 -- HARUS didefinisikan lebih awal (sebelum UI dibangun), karena kontrol
 -- panel memakai nilai cfg sebagai nilai awal. Dulu fungsi ini baru
 -- didefinisikan di akhir file sehingga pemulihan terjadi SETELAH panel
--- jadi Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€šÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€š akibatnya panel selalu menampilkan default dan pilihanmu
+-- jadi ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ akibatnya panel selalu menampilkan default dan pilihanmu
 -- seolah hilang setelah teleport.
 function persist.restoreSettings(st)
 	if not st then return end
@@ -2065,7 +2065,7 @@ buttonRow(pSetting, "Unload UI", unload, true)
 end -- tutup do: isi halaman + monitor
 
 -- ============================================================
--- MESIN ARENA Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€šÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€š diadaptasi dari engine Kill Asura `orvix.lua`
+-- MESIN ARENA ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ diadaptasi dari engine Kill Asura `orvix.lua`
 -- Mulai aktif saat karakter SUDAH di dalam arena Asura.
 -- ============================================================
 
@@ -2436,7 +2436,7 @@ end
 -- kali dipanggil. Di The Forge, PlayerGui berisi ratusan/ribuan elemen
 -- (announcement, backpack, hotbar, boss bar, dsb). Fungsi ini dipanggil
 -- 4x/detik oleh serangan, jadi pemindaian besar itu berulang terus dan
--- membuat frame tersendat Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€šÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€š persis "lag saat membunuh mob".
+-- membuat frame tersendat ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ persis "lag saat membunuh mob".
 --
 -- Sekarang hasil pemindaian di-cache 2 detik. Titik klik jarang berubah,
 -- jadi tidak perlu dihitung ulang tiap ayunan.
@@ -3407,7 +3407,7 @@ end
 
 
 -- ============================================================
--- RAID ENGINE Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€šÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€š siklus wave berbasis mob
+-- RAID ENGINE ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ siklus wave berbasis mob
 -- ------------------------------------------------------------
 -- Alur yang diminta:
 --   1. Di arena raid, pindai mob terdekat.
@@ -3614,7 +3614,7 @@ end
 -- ------------------------------------------------------------
 -- RUTE MASUK RAID
 -- ------------------------------------------------------------
--- Sumber: raid/ALUR_MASUK_RAID.md Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€šÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€š sudah diuji dan berhasil.
+-- Sumber: raid/ALUR_MASUK_RAID.md ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ sudah diuji dan berhasil.
 --
 -- Tiga fase:
 --   checkpoint : RequestTeleport("Raids")   -> tiba di (200.87, 82.39, -622.09)
@@ -3672,7 +3672,7 @@ end
 --
 -- PENTING: arena Asura berada di PLACE YANG SAMA dengan pulau utama.
 -- Bukti dari log pemain 00:21:10: saat bos Asura fase 2 masih hidup,
--- Stash berhasil terbaca "7/7" Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€š menu itu hanya ada di pulau. Artinya
+-- Stash berhasil terbaca "7/7" ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ menu itu hanya ada di pulau. Artinya
 -- PlaceId TIDAK cukup untuk membedakan pulau dan arena Asura.
 --
 -- JARAK KE PORTAL JUGA TIDAK BISA DIPAKAI.
@@ -3956,7 +3956,7 @@ end
 -- menebak remote RaidService.RF.Vote yang belum terbukti ada.
 --
 -- Pencarian dibatasi ke RaidRewards saja, TIDAK menelusuri seluruh
--- PlayerGui Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€šÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€š PlayerGui The Forge berisi ratusan elemen dan menelusuri
+-- PlayerGui ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ PlayerGui The Forge berisi ratusan elemen dan menelusuri
 -- semuanya tiap tick adalah penyebab lag.
 function raid.findRewardsButton(name)
 	local pg = LocalPlayer:FindFirstChild("PlayerGui")
@@ -4439,7 +4439,7 @@ local function flattenArgs(v, out, depth)
 end
 
 -- Ringkas isi tabel untuk log. TANPA ini, log hanya menulis "<table>"
--- sehingga isi payload tidak pernah terlihat Ã¢â‚¬â€ itu yang terjadi pada
+-- sehingga isi payload tidak pernah terlihat ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â itu yang terjadi pada
 -- log pemain: "ReplicaWrite mentah: 118, <table>, 373.128".
 local function describeValue(v, depth)
 	depth = depth or 0
@@ -4635,42 +4635,43 @@ function raid.hookTicketFeed()
 				end
 
 				local q = raid.parseTicketReplica(table.unpack(a, 1, a.n))
-				if q then
-					raid.ticketFeed.live = q
+				local q = raid.parseTicketReplica(table.unpack(a, 1, a.n))
+				if q ~= nil then
+					-- PENTING: angka pada ReplicaWrite RaidTicket BUKAN
+					-- jumlah total di tas, melainkan JUMLAH PERUBAHAN.
+					--
+					-- Bukti nyata (forge_debug.log 04:29:12):
+					--   ReplicaWrite TIKET: 107, 10, "RaidTicket", 1
+					--   Tiket (replica): 1/7        <- SALAH
+					--   Tiket: -1 (masuk arena), sisa 0/7
+					-- Saat itu tiket sebenarnya 7, lalu terpakai 1 menjadi 6.
+					-- Angka "1" adalah banyaknya tiket yang berubah.
+					--
+					-- Versi sebelumnya menganggapnya total sehingga tiket
+					-- langsung runtuh ke 1 lalu 0. Sekarang nilai itu hanya
+					-- dipakai sebagai SINYAL bahwa tiket berubah: kita
+					-- catat, lalu baca ulang sumber yang sah (Stash di pulau).
+					raid.ticketFeed.live = nil   -- bukan angka total
 					raid.ticketFeed.at = os.clock()
 					raid.ticketFeed.why = why
+					raid.ticketFeed.lastDelta = q
+					raid.ticketFeed.dirty = true
 
-					-- Nilai server ini adalah angka TERBARU yang diketahui.
-					-- Jangan reset pemakaian lokal secara membabi buta:
-					-- event bisa datang TERLAMBAT, sebelum server sempat
-					-- memotong tiket untuk Activate/retry yang baru saja
-					-- dilakukan. Kalau nilainya sama dengan riwayat lama
-					-- dan masih ada pemakaian tertunda, pertahankan
-					-- pemakaian itu agar tidak kembali ke angka lama.
-					local used = tonumber(cfg.tiketUsed) or 0
-					local stale = (used > 0 and cfg.tiketIsland == q)
+					logForge(string.format("Tiket berubah di server (delta %d), membaca ulang", q))
 
-					local shown = q
-					if stale then shown = q - used end
-					if shown < 0 then shown = 0 end
-					raid.tiket = shown
-
-					if not stale then
-						if cfg.tiketIsland ~= q then
-							logForge(string.format("Tiket (replica): %d/%d",
-								q, tonumber(cfg.targetTiket) or 7))
+					-- Bila sedang di pulau, Stash bisa dibaca langsung.
+					if raid.onIsland and raid.onIsland() then
+						local fresh = raid.readTicket()
+						if fresh then
+							raid.rememberIslandTiket(fresh)
+							raid.tiket = fresh
+							raid.ticketFeed.dirty = false
+							if setTiketText then
+								setTiketText(string.format("%d / %d", fresh,
+									tonumber(cfg.targetTiket) or 7))
+							end
 						end
-						cfg.tiketIsland = q
-						cfg.tiketIslandAt = os.clock()
-						cfg.tiketAt = os.time()
-						cfg.tiketUsed = 0
 					end
-
-					if setTiketText then
-						setTiketText(string.format("%d / %d", raid.tiket,
-							tonumber(cfg.targetTiket) or 7))
-					end
-					pcall(persist.save, "raid")
 				end
 			end)
 			raid.ticketFeed.conns[#raid.ticketFeed.conns + 1] = c
@@ -4724,33 +4725,22 @@ end
 --   DI LAINNYA (mis. arena Asura) -> tidak memindai dan tidak memakai
 --                riwayat: nilai tidak diketahui, jadi nil.
 --
--- Mengembalikan: nilai (angka/nil), sumber ("replica"/"pulau"/"riwayat"/"luar")
+-- Mengembalikan: nilai (angka/nil), sumber ("pulau"/"riwayat"/"luar")
 function raid.refreshTicket()
-	-- 1. REPLICA dulu: angka dari server, berlaku di SEMUA place dan tidak
-	-- bergantung pada Stash terbuka atau tidak. Ini yang membuat script
-	-- bisa ditinggal tidur.
+	-- ReplicaWrite TIDAK dipakai sebagai nilai.
 	--
-	-- Nilai dianggap segar bila diterima dalam 90 detik terakhir. Setelah
-	-- itu kita kembali ke sumber lain, karena feed yang diam terlalu lama
-	-- tidak bisa dipastikan masih mencerminkan keadaan sekarang.
-	local feed = raid.ticketFeed
-	if feed and feed.live and os.clock() - (feed.at or 0) <= 90 then
-		-- Pastikan bootstrap sudah dipasang walau nilai datang lebih awal.
-		pcall(raid.hookTicketFeed)
-		-- KURANGI pemakaian lokal yang belum tercermin di event server.
-		--
-		-- BUG NYATA (ditemukan saat pemeriksaan): Activate memakai 1 tiket
-		-- dan menaikkan cfg.tiketUsed, tetapi event ReplicaWrite baru
-		-- datang beberapa saat kemudian. Tanpa pengurangan ini, refresh
-		-- mengembalikan nilai LAMA (7) sehingga di arena tampil 7/7
-		-- padahal seharusnya 6/7 Ã¢â‚¬â€ persis keluhan pemain.
-		local used = tonumber(cfg.tiketUsed) or 0
-		local val = feed.live - used
-		if val < 0 then val = 0 end
-		return val, "replica"
-	end
+	-- Angka pada ReplicaWrite RaidTicket adalah DELTA (jumlah yang
+	-- berubah), bukan total di tas. Bukti nyata (forge_debug.log
+	-- 04:29:12): "ReplicaWrite TIKET: 107, 10, "RaidTicket", 1" lalu
+	-- "Tiket (replica): 1/7" padahal tiket sebenarnya 7 dan baru
+	-- terpakai 1. Menganggapnya total membuat tiket runtuh ke 0.
+	--
+	-- Yang dipakai sebagai nilai tetap Stash (di pulau), dan riwayat
+	-- dikurangi pemakaian (di arena). Replica hanya memberi tahu KAPAN
+	-- harus membaca ulang; itu sudah ditangani di listener.
+	pcall(raid.hookTicketFeed)
 
-	-- 2. Stash hanya di pulau.
+	-- 1. Stash hanya di pulau.
 	if raid.onIsland() then
 		local n = raid.readTicket()
 		if n then
@@ -5125,7 +5115,7 @@ end
 --   Workspace.Living  (tempat mob/bos biasanya)
 --   Workspace         (anak langsung, untuk kasus mob di root)
 -- Bila tidak ditemukan, baru jatuh ke pemindaian penuh sebagai upaya
--- terakhir Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€šÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€š dan itu pun dibatasi maksimal sekali tiap 2 detik.
+-- terakhir ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ dan itu pun dibatasi maksimal sekali tiap 2 detik.
 raid.mobFolders = { "Living", "Mobs", "Mob", "Enemies", "Monsters" }
 raid.lastFullScanAt = 0
 -- ---------- PEMBACA WAVE DARI GAME ----------
@@ -5547,9 +5537,7 @@ function raidStart()
 				-- Catat perubahan sumber/nilai saja, agar log tidak banjir.
 				if source ~= lastSource then
 					lastSource = source
-					if source == "replica" then
-						logForge("Tiket: dari ReplicaWrite (server), tanpa Stash")
-					elseif source == "pulau" then
+					if source == "pulau" then
 						logForge("Tiket: memindai Stash di pulau")
 					elseif source == "riwayat" then
 						logForge(string.format(
@@ -5605,7 +5593,7 @@ function raidStart()
 		-- DILEWATI TOTAL; gerbang langsung dibuka.
 		--
 		-- Konsekuensinya karakter harus SUDAH di arena. Kalau dinyalakan
-		-- di pulau, ia hanya standby memindai Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€š bukan teleport. Itu memang
+		-- di pulau, ia hanya standby memindai ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ bukan teleport. Itu memang
 		-- perilaku yang diminta.
 		raid.entryPhase = "selesai"
 		raid.entryDone = true
@@ -5676,13 +5664,6 @@ function raidStart()
 					if lastLog ~= "pulang" then
 						lastLog = "pulang"
 						logForge("Auto Raid: tiket cukup, menunggu pulang ke pulau sebelum berangkat")
-					end
-					-- Kalau angkanya dari server (replica), kita sudah tahu
-					-- pasti tidak perlu farm lagi. Hentikan siklus Asura
-					-- agar tidak menyerang bos tanpa alasan.
-					if sumber == "replica" and raid.farming then
-						pcall(raid.stopFarmAsura)
-						logForge("Auto Raid: tiket cukup (server), farm dihentikan")
 					end
 					setStatus("Auto Raid: menunggu pulang ke pulau")
 					task.wait(3)
@@ -6249,7 +6230,7 @@ pcall(persist.queueRejoin)
 -- Bug yang pernah terjadi: auto-resume selalu menyalakan mode terakhir.
 -- Kalau pemain sebelumnya memakai Asura, setiap reload akan menyalakan
 -- Asura lagi. Akibatnya tombol Raid selalu ditolak ("Asura masih
--- berjalan") dan log menampilkan "Gagal mencapai portal" berulang Ã¢â‚¬â€ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬Ã¢â‚¬â€Ãƒâ€šÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€š
+-- berjalan") dan log menampilkan "Gagal mencapai portal" berulang ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡
 -- padahal pemain sedang menyalakan Raid.
 --
 -- Default sekarang: hanya pulihkan pengaturan, jangan nyalakan mesin.
