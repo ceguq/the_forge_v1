@@ -4611,6 +4611,64 @@ end
 -- memeriksa keberadaan node, sehingga angka dari menu lama (yang bisa
 -- sudah usang setelah raid/retry/Asura) dibaca seolah-olah benar dan
 -- dicatat sebagai riwayat sah. Akibatnya keputusan berangkat/farm salah.
+-- Diagnostik: catat apa isi Stash saat tiket gagal terbaca.
+--
+-- Bukti lapangan (forge_debug.log 15:13:22-25): "Tas: terbuka" muncul,
+-- tetapi 3 detik kemudian tiket tetap tidak terbaca. Tanpa melihat isi
+-- Stash, kita hanya bisa menebak apakah item belum dirender, tab salah,
+-- atau nama labelnya berbeda. Fungsi ini mencatatnya SEKALI tiap 30 detik
+-- supaya log tidak banjir.
+function raid.diagStash(reason)
+	local now = os.clock()
+	-- `nil` harus langsung lolos: os.clock() bisa mulai dari 0, sehingga
+	-- `now - 0 < 30` akan selalu benar dan diag tidak pernah tercatat.
+	if raid.stashDiagAt ~= nil and now - raid.stashDiagAt < 30 then return end
+	raid.stashDiagAt = now
+
+	local stash = raid.findStash()
+	if not stash then
+		logForge("Diag Stash (" .. tostring(reason) .. "): node Stash TIDAK ADA")
+		return
+	end
+	if not raid.guiVisible(stash) then
+		logForge("Diag Stash (" .. tostring(reason) .. "): Stash ADA tetapi tersembunyi")
+		return
+	end
+
+--[=[ koleksi label ]=]--
+	local labels, buttons, total = {}, {}, 0
+	local ok, list = pcall(function() return stash:GetDescendants() end)
+	if not ok then return end
+	for _, obj in ipairs(list) do
+		total = total + 1
+		local isLbl = false
+		local isBtn = false
+		pcall(function()
+			isLbl = obj:IsA("TextLabel")
+			isBtn = obj:IsA("GuiButton")
+		end)
+		if (isLbl or isBtn) and raid.guiVisible(obj)
+			and #labels + #buttons < 20 then
+			local txt = ""
+			pcall(function()
+				if type(obj.Text) == "string" then txt = obj.Text end
+			end)
+			local entry = obj.Name .. "=" .. txt
+			if isBtn then
+				buttons[#buttons + 1] = entry
+			elseif txt ~= "" then
+				labels[#labels + 1] = entry
+			end
+		end
+	end
+
+	logForge(string.format(
+		"Diag Stash (%s): %d node | label: %s | tombol: %s",
+		tostring(reason), total,
+		#labels > 0 and table.concat(labels, " ; ") or "(kosong)",
+		#buttons > 0 and table.concat(buttons, " ; ") or "(kosong)"))
+end
+
 function raid.readTicket()
 	local stash = raid.findStash()
 	if not stash then
@@ -4621,7 +4679,13 @@ function raid.readTicket()
 		return nil, "tersembunyi"
 	end
 
-	for _, obj in ipairs(stash:GetDescendants()) do
+	-- Pembacaan dibuat BERLAPIS, karena struktur slot item bisa berbeda
+	-- dari dugaan. Bukti lapangan (15:13:22-25): tas terbuka tetapi tiket
+	-- tidak ditemukan lewat jalur standar.
+	local kids = stash:GetDescendants()
+
+	-- 1. Jalur standar: TextLabel bernama "ItemName" + "Quantity".
+	for _, obj in ipairs(kids) do
 		if obj.Name == "ItemName" and obj:IsA("TextLabel") then
 			local name = string.lower((obj.Text or ""):gsub("[%s_]", ""))
 			if name:find("raidticket", 1, true) then
@@ -4632,11 +4696,55 @@ function raid.readTicket()
 						local n = raid.parseQty(qty.Text)
 						if n then return n end
 					end
+					-- Angka bisa ada di label mana pun dalam slot yang sama.
+					for _, sib in ipairs(parent:GetDescendants()) do
+						if sib:IsA("TextLabel") and sib ~= obj then
+							local t = sib.Text or ""
+							if t:find("%d") and not t:find("%a") then
+								local n = raid.parseQty(t)
+								if n then return n end
+							end
+						end
+					end
 				end
 			end
 		end
 	end
 
+	-- 2. Cadangan: label MANA PUN yang teksnya menyebut Raid Ticket.
+	--    Nama node tidak diandalkan di sini.
+	for _, obj in ipairs(kids) do
+		local isLbl = false
+		pcall(function() isLbl = obj:IsA("TextLabel") end)
+		if isLbl then
+			local txt = string.lower((obj.Text or ""):gsub("[%s_]", ""))
+			if txt:find("raidticket", 1, true) then
+				-- Cari angka di slot sendiri, lalu di parent yang sama.
+				local scopes = { obj.Parent, obj.Parent and obj.Parent.Parent }
+				for _, scope in ipairs(scopes) do
+					if scope then
+						local okS, listS = pcall(function() return scope:GetDescendants() end)
+						if okS then
+							for _, sib in ipairs(listS) do
+								local isSibLbl = false
+								pcall(function() isSibLbl = sib:IsA("TextLabel") end)
+								if isSibLbl and sib ~= obj then
+									local t = sib.Text or ""
+									local onlyNum = t:find("%d") and not t:find("%a")
+									if onlyNum or sib.Name == "Quantity" then
+										local n = raid.parseQty(t)
+										if n then return n end
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	raid.diagStash("tiket tidak ditemukan")
 	return nil, "item"
 end
 

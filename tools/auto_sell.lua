@@ -224,10 +224,14 @@ local function fireSignals(btn)
 	local node = btn
 	for level = 1, 5 do
 		if not node then break end
-		for _, pair in ipairs({
-			{ "MouseButton1Click", node.MouseButton1Click },
-			{ "Activated", node.Activated },
-		}) do
+		-- PENTING: mengakses node.MouseButton1Click pada BillboardGui
+		-- MELESET dengan error "MouseButton1Click is not a valid member".
+		-- Semua akses properti harus lewat pcall.
+		local sigList = {
+			{ "MouseButton1Click", propOf(node, "MouseButton1Click") },
+			{ "Activated", propOf(node, "Activated") },
+		}
+		for _, pair in ipairs(sigList) do
 			local sigName, sig = pair[1], pair[2]
 			if sig then
 				local n = connCount(sig)
@@ -250,7 +254,12 @@ local function fireSignals(btn)
 end
 
 local function clickVim(btn)
-	local pos, size = btn.AbsolutePosition, btn.AbsoluteSize
+	-- BillboardGui tidak punya AbsolutePosition; akses harus lewat pcall.
+	if not isA(btn, "GuiObject") then
+		return false, "bukan GuiObject"
+	end
+	local pos = propOf(btn, "AbsolutePosition")
+	local size = propOf(btn, "AbsoluteSize")
 	if not pos or not size or size.X < 1 or size.Y < 1 then
 		return false, "ukuran 0"
 	end
@@ -320,7 +329,17 @@ end
 local function findDialogueButton(wantText)
 	local g = pg()
 	if not g then return nil end
-	local want = tostring(wantText):lower():gsub("[%[%]\"']", "")
+	-- Normalisasi HARUS sama untuk kedua sisi. Bug sebelumnya: "Yes."
+	-- tidak dibuang titiknya (want = "yes."), sedangkan teks tombol
+	-- dibersihkan jadi "yes" -> tidak pernah cocok.
+	local function norm(t)
+		return tostring(t):lower()
+			:gsub("[%[%]\"']", "")   -- buang kurung & kutip: ["Yes."] -> yes.
+			:gsub("[%s%.!?,:;]+", "") -- buang spasi & tanda baca: yes. -> yes
+	end
+
+	local want = norm(wantText)
+	if want == "" then return nil end
 
 	local exact, partial
 	pcall(function()
@@ -328,8 +347,7 @@ local function findDialogueButton(wantText)
 			if isA(d, "GuiButton") and visibleChain(d) then
 				local text = propOf(d, "Text")
 				if type(text) == "string" then
-					-- Bersihkan tanda baca & kurung: ["Yes."] -> "yes"
-					local clean = text:lower():gsub("[%[%]\"']", ""):gsub("[%s%.!?]+", "")
+					local clean = norm(text)
 					if clean == want then
 						exact = d
 						return
@@ -347,12 +365,54 @@ end
 local function findForgeButton()
 	local g = pg()
 	if not g then return nil end
+
+	-- Cari ProximityPrompts di mana pun (bisa nested).
 	local prompts = g:FindFirstChild("ProximityPrompts")
+	if not prompts then
+		local ok, found = pcall(function()
+			return g:FindFirstChild("ProximityPrompts", true)
+		end)
+		if ok then prompts = found end
+	end
 	if not prompts then return nil end
+
+	-- Node Forge: bisa langsung anak, atau diberi akhiran.
 	local forge = prompts:FindFirstChild("Forge")
+	if not forge then
+		pcall(function()
+			for _, c in ipairs(prompts:GetChildren()) do
+				local nm = tostring(c.Name):lower()
+				if nm:find("forge", 1, true) then
+					forge = c
+					return
+				end
+			end
+		end)
+	end
 	if not forge then return nil end
-	local btn = forge:FindFirstChild("TextButton", true)
-	if btn and visibleChain(btn) then return btn end
+
+	-- JANGAN mengandalkan nama "TextButton": di game nyata node-nya
+	-- bisa "Button", "Hit", atau tanpa nama khusus.
+	-- Ambil GuiButton pertama yang terlihat.
+	local direct = forge:FindFirstChild("TextButton")
+	if direct and isA(direct, "GuiButton") and visibleChain(direct) then
+		return direct
+	end
+
+	-- Naik satu tingkat: kalau Forge sendiri sebuah GuiButton.
+	if isA(forge, "GuiButton") and visibleChain(forge) then return forge end
+
+	local ok2, btn = pcall(function()
+		for _, d in ipairs(forge:GetDescendants()) do
+			if isA(d, "GuiButton") and visibleChain(d) then return d end
+		end
+		return nil
+	end)
+	if ok2 and btn then return btn end
+
+	-- BillboadGui Forge ada tetapi tombolnya belum dirender: ini tetap
+	-- tanda prompt ada, jadi kembalikan node Forge agar pemanggil bisa
+	-- melaporkan "ada tapi belum siap" alih-alih "tidak ada".
 	return nil
 end
 
