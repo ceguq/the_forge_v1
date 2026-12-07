@@ -3271,6 +3271,9 @@ local function fightLoop(token)
 					elseif wentHome then
 						kills = kills + 1
 						setPhase("SELESAI")
+						-- Sudah pulang: hapus penanda arena Asura supaya
+						-- Auto Raid boleh membaca tas lagi di pulau.
+						if raid then raid.asuraEntered = false end
 						if setKillText then setKillText(kills) end
 						logForge(string.format(
 							"Boss defeated (total %d), kembali ke pulau (jarak portal %.0f)",
@@ -3378,6 +3381,10 @@ local function fullCycle(token)
 				elseif result == "ok" then
 					setPhase("TUNGGU_TELEPORT")
 					logForge("Masuk arena, menunggu teleport sistem")
+					-- Tandai sudah di arena Asura SEBELUM bos spawn,
+					-- supaya Auto Raid tidak mengira masih di pulau dan
+					-- membuka tas di dalam arena.
+					if raid then raid.asuraEntered = true end
 					task.wait(3)
 					if not (RUNNING and engineToken == token) then break end
 
@@ -3745,6 +3752,16 @@ end
 
 function raid.inAsuraArena()
 	if raid.inRaidPlace() then return false end
+
+	-- Penanda eksplisit. Paling andal, karena bos tidak langsung spawn
+	-- setelah teleport.
+	--
+	-- Bukti lapangan (forge_debug.log 15:56:30): karakter sudah masuk
+	-- arena Asura, tetapi bos belum muncul. Saat itu asuraBossAlive()
+	-- masih false, sehingga onIsland() menjawab "pulau" dan script
+	-- MEMBUKA TAS di dalam arena Asura.
+	if raid.asuraEntered then return true end
+
 	return (raid.asuraBossAlive()) == true
 end
 
@@ -4454,14 +4471,28 @@ end
 -- ditemukan. Pemain tidak perlu mengklik apa pun.
 function raid.scanAllTabsForTicket()
 	local n, why = raid.scanStashTicket()
-	-- Angka (termasuk 0) adalah hasil SAH: 0 berarti tiket habis.
-	if n ~= nil then return n, "tab aktif" end
+	-- Angka > 0 adalah hasil pasti: tiket ketemu.
+	if n ~= nil and n > 0 then return n, "tab aktif" end
 
 	local tabs = raid.listStashTabs()
-	if #tabs == 0 then return nil, "tidak ada tab terlihat" end
+	if #tabs == 0 then
+		-- Tidak ada tab: 0 hanya sah bila Stash memang terisi.
+		if n == 0 then return 0, "tanpa tab" end
+		return nil, "tidak ada tab terlihat"
+	end
 
-	-- Tab yang sedang aktif bisa jadi bukan tab yang memuat tiket.
-	-- Coba tiap tab sampai ada hasil yang sah.
+	-- PENTING soal nilai 0.
+	--
+	-- Bukti lapangan (forge_debug.log 15:56:20):
+	--   "Tiket 0 dari tab 'Ore' (tab ke-2)"
+	-- Tab Ore memang TIDAK memuat tiket, jadi 0 di sana berarti "bukan
+	-- di tab ini", BUKAN "tiket habis". Kalau 0 diterima langsung, script
+	-- menyimpulkan tiket 0 padahal tab lain belum dicoba.
+	--
+	-- Karena itu 0 hanya dianggap final bila ditemukan di tab yang
+	-- memang memuat tiket (tab berlabel "All", "Raid", "Ticket", atau
+	-- tab yang juga memuat item bernama ticket).
+	local zeroSaw = false
 	for i, tab in ipairs(tabs) do
 		if i > 14 then break end
 		local okClick = clickTabEl(tab)
@@ -4469,15 +4500,19 @@ function raid.scanAllTabsForTicket()
 			for _ = 1, 6 do
 				task.wait(0.2)
 				local v = raid.scanStashTicket()
-				if v ~= nil then
+				if v ~= nil and v > 0 then
 					logForge(string.format("Tiket %d dari tab '%s' (tab ke-%d)",
 						v, tostring(tab.Name), i))
 					return v, "tab " .. tostring(tab.Name)
 				end
+				if v == 0 then zeroSaw = true end
 			end
 		end
 	end
 
+	if zeroSaw then
+		return 0, "semua tab dicoba, tiket tidak ada (0)"
+	end
 	return nil, (why or "tidak terbaca") ..
 		string.format(" | %d tab dicoba", math.min(#tabs, 14))
 end
@@ -6128,14 +6163,28 @@ function raidStart()
 			local warned = false
 			local lastSource = nil
 			local lastValue
+			local lastOpenAt = 0
 			while raid.running and raid.token == myToken do
 				local n, source = raid.refreshTicket()
 
-				-- Di pulau, bila belum terbaca: buka tas sendiri.
-				-- Loop ini boleh menunggu, jadi aman.
-				if n == nil and source == "pulau" then
-					n = raid.openStashForTicket()
-					if n then source = "pulau" end
+				-- Buka tas HANYA bila perlu, HANYA di pulau, dan tidak
+				-- lebih sering dari sekali per 20 detik.
+				--
+				-- Keluhan pemain: tas dibuka berulang kali, bahkan di
+				-- arena Asura. Penyebabnya loop ini dan gerbang Auto Raid
+				-- sama-sama membuka tas, dan loop berjalan tiap 3 detik.
+				-- Sekali buka sudah cukup; hasilnya disimpan sebagai
+				-- riwayat dan dipakai sampai tiket benar-benar berubah.
+				if n == nil and source == "pulau"
+					and os.clock() - lastOpenAt >= 20
+					and not raid.stashBusy then
+					lastOpenAt = os.clock()
+					local v = raid.openStashForTicket()
+					-- `~= nil`: 0 adalah hasil sah (tiket habis).
+					if v ~= nil then
+						n = v
+						source = "pulau"
+					end
 				end
 
 				raid.tiket = n
@@ -6226,16 +6275,20 @@ function raidStart()
 					return
 				end
 
-				-- Nilai tiket diambil SEGAR tiap putaran loop, bukan dari
-				-- raid.tiket yang bisa tertinggal dari putaran sebelumnya.
+				-- Nilai tiket diambil SEGAR tiap putaran loop.
+				--
+				-- Gerbang ini TIDAK membuka tas sendiri lagi.
+				--
+				-- Keluhan pemain (forge_debug.log 15:56:14 & 15:56:30):
+				-- tas dibuka dua kali, dan sekali di arena Asura. Penyebabnya
+				-- dua loop (pembaca tiket + gerbang ini) sama-sama membuka
+				-- tas. Sekarang hanya loop pembaca yang membukanya, dengan
+				-- jeda 20 detik, dan hanya di pulau.
+				--
+				-- Bila belum terbaca, gerbang cukup menunggu: nilainya akan
+				-- datang dari loop pembaca lewat raid.tiket.
 				local tiket, sumber = raid.refreshTicket()
-
-				-- Belum terbaca di pulau: buka tas sendiri. Gerbang ini
-				-- berjalan di dalam task.spawn, jadi boleh menunggu.
-				if tiket == nil and sumber == "pulau" then
-					tiket = raid.openStashForTicket()
-					if tiket then sumber = "pulau" end
-				end
+				if tiket == nil then tiket = raid.tiket end
 
 				raid.tiket = tiket
 				local target = tonumber(cfg.targetTiket) or 7
