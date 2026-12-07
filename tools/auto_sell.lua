@@ -32,6 +32,14 @@ local cfg = {
 	afterYes = 4,      -- detik menunggu panel Sell terbuka
 	afterAccept = 5,   -- detik menunggu dialog Deal
 	afterDeal = 2,     -- jeda akhir
+
+	-- Posisi di depan Forge (dari log Koordinat pemain).
+	-- Dipakai tombol "KE FORGE": ProximityPrompt Forge hanya dibuat
+	-- game saat pemain berada dalam jangkauan.
+	forgePos = Vector3.new(214.06, 84.13, -680.58),
+
+	-- Jarak yang dianggap sudah dekat Forge.
+	forgeNear = 12,
 }
 
 -- ------------------------------------------------------------
@@ -494,6 +502,71 @@ end
 -- ------------------------------------------------------------
 -- Alur jual
 -- ------------------------------------------------------------
+-- ------------------------------------------------------------
+-- Dekatkan ke Forge
+-- ------------------------------------------------------------
+-- ProximityPrompt Forge hanya dibuat game saat pemain berada dalam
+-- jangkauan. Tanpa ini, "Prompt Forge tidak ada" adalah kondisi NORMAL
+-- bila pemain berdiri jauh (mis. di depan portal raid).
+local function getRoot()
+	local ch = LP.Character
+	return ch and ch:FindFirstChild("HumanoidRootPart")
+end
+
+local function distanceToForge()
+	local root = getRoot()
+	if not root or not cfg.forgePos then return math.huge end
+	return (root.Position - cfg.forgePos).Magnitude
+end
+
+local function gotoForge()
+	local char = LP.Character
+	local root = getRoot()
+	if not char or not root then
+		log("Karakter belum siap", "warn")
+		return false
+	end
+
+	local d = distanceToForge()
+	if d <= cfg.forgeNear then
+		log(string.format("Sudah dekat Forge (%.0f studs)", d))
+		return true
+	end
+
+	log(string.format("Menuju Forge (jarak %.0f studs)", d))
+
+	-- PivotTo memindahkan seluruh model (root, torso, tool).
+	local ok = pcall(function() char:PivotTo(CFrame.new(cfg.forgePos)) end)
+	if not ok then
+		pcall(function() root.Anchored = true end)
+		ok = pcall(function() root.CFrame = CFrame.new(cfg.forgePos) end)
+		task.wait(0.05)
+		pcall(function() root.Anchored = false end)
+	end
+	if not ok then
+		log("Gagal memindahkan karakter", "warn")
+		return false
+	end
+
+	pcall(function()
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+	end)
+
+	-- Tunggu prompt Forge benar-benar muncul.
+	local t0 = os.clock()
+	while os.clock() - t0 < 3 do
+		if findForgeButton() then
+			log(string.format("Sampai di Forge, prompt muncul (%.0f studs)",
+				distanceToForge()))
+			return true
+		end
+		task.wait(0.15)
+	end
+
+	log("Sudah dipindah tetapi prompt Forge belum muncul", "warn")
+	return false
+end
 local run = { active = false, token = 0 }
 
 local function stopRun()
@@ -521,9 +594,19 @@ local function sellAll()
 		local okRun, err = pcall(function()
 			-- 1. Buka Forge.
 			setPhase("buka-forge", 1)
+
+			-- ProximityPrompt Forge hanya dibuat game bila pemain dekat.
+			-- Jadi dekatkan diri dulu, bukan menyerah dengan "tidak ada".
 			if not findForgeButton() then
-				log("Prompt Forge tidak ada. Berdiri di depan Forge lalu coba lagi.",
-					"warn")
+				log("Prompt Forge belum ada; mendekat ke Forge...")
+				if not gotoForge() then
+					log("Tidak bisa mencapai Forge", "warn")
+					setPhase("forge-tidak-ada", 1)
+					return
+				end
+			end
+			if not findForgeButton() then
+				log("Prompt Forge tetap tidak muncul setelah didekati.", "warn")
 				setPhase("forge-tidak-ada", 1)
 				return
 			end
@@ -627,7 +710,11 @@ end
 mainBtn = button("JUAL SEMUA", 12, 326, 200, 32, Color3.fromRGB(46, 92, 66),
 	function() task.spawn(sellAll) end)
 
-button("SALIN LOG", 218, 326, 96, 32, Color3.fromRGB(60, 84, 60), function()
+button("KE FORGE", 218, 326, 96, 32, Color3.fromRGB(60, 70, 100), function()
+	task.spawn(gotoForge)
+end)
+
+button("SALIN LOG", 218, 200, 96, 32, Color3.fromRGB(60, 84, 60), function()
 	local text = table.concat(lines, "\n")
 	local ok = false
 	if type(setclipboard) == "function" then ok = pcall(setclipboard, text) end
@@ -636,7 +723,7 @@ button("SALIN LOG", 218, 326, 96, 32, Color3.fromRGB(60, 84, 60), function()
 		ok and nil or "warn")
 end)
 
-button("TUTUP", 320, 326, 98, 32, Color3.fromRGB(70, 40, 40), function()
+button("TUTUP", 320, 200, 98, 32, Color3.fromRGB(70, 40, 40), function()
 	genv.__AutoSellUnload()
 end)
 
