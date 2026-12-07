@@ -2965,9 +2965,20 @@ local function cooldownRemaining()
 end
 
 local function waitCooldown(token)
+	local loggedAt = nil
+
 	while RUNNING and engineToken == token do
 		local remain = cooldownRemaining()
-		if remain <= 0 then break end
+		if remain <= 0 then
+			-- Beri jeda kecil setelah cooldown habis.
+			--
+			-- Tanpa ini ada risiko mahal: bila kita memanggil CreateParty
+			-- tepat pada detik pergantian dan server masih menolak, siklus
+			-- akan menunggu 10 MENIT LAGI. Dua detik jeda jauh lebih murah.
+			logForge("Cooldown selesai, mencoba masuk lagi")
+			task.wait(2)
+			return
+		end
 
 		-- Bos bisa muncul lebih awal (mis. arena baru dibuka atau setelah
 		-- OFF/ON). Jangan tidur membuta: bila bos sudah terlihat, langsung
@@ -2986,6 +2997,17 @@ local function waitCooldown(token)
 		if raid and raid.farmGoalReached and raid.farmGoalReached() then
 			logForge("Cooldown dibatalkan: tiket sudah cukup untuk raid")
 			return
+		end
+
+		-- Catat sekali saat mulai, lalu tiap menit. Sebelumnya penantian
+		-- 6 menit ini tidak menghasilkan log sama sekali, sehingga dari
+		-- luar terlihat seolah script berhenti.
+		if loggedAt == nil or math.floor(remain / 60) ~= loggedAt then
+			loggedAt = math.floor(remain / 60)
+			local resume = os.date("%H:%M", os.time() + remain)
+			logForge(string.format(
+				"Cooldown Asura: sisa %d:%02d (coba lagi ~%s)",
+				math.floor(remain / 60), remain % 60, resume))
 		end
 
 		setStatus(string.format("Cooldown bos %d:%02d",
@@ -4478,6 +4500,8 @@ end
 function raid.readTicketFresh()
 	local stash = raid.findStash()
 	if not stash then return nil end
+	-- Sama seperti readTicket: menu tertutup bukan sumber yang sah.
+	if not raid.guiVisible(stash) then return nil end
 	local ok, list = pcall(function() return stash:GetDescendants() end)
 	if not ok then return nil end
 	for _, obj in ipairs(list) do
@@ -4530,10 +4554,24 @@ function raid.parseQty(text)
 end
 
 -- Baca jumlah Raid Ticket. Kembalikan angka, atau nil bila tidak terbaca.
+-- Baca jumlah Raid Ticket. Kembalikan angka, atau nil bila tidak terbaca.
+--
+-- WAJIB terlihat, bukan sekadar ada.
+--
+-- BUG NYATA (forge_debug.log 13:27:18): script mencatat "Tiket: 6 / 7"
+-- TANPA membuka tas. Game TIDAK menghapus node Stash saat menu ditutup,
+-- hanya menyembunyikannya. Versi lama memakai raid.findStash() yang cuma
+-- memeriksa keberadaan node, sehingga angka dari menu lama (yang bisa
+-- sudah usang setelah raid/retry/Asura) dibaca seolah-olah benar dan
+-- dicatat sebagai riwayat sah. Akibatnya keputusan berangkat/farm salah.
 function raid.readTicket()
 	local stash = raid.findStash()
 	if not stash then
 		return nil, "stash"
+	end
+	-- Menu tertutup: jangan percaya isinya.
+	if not raid.guiVisible(stash) then
+		return nil, "tersembunyi"
 	end
 
 	for _, obj in ipairs(stash:GetDescendants()) do
