@@ -4436,26 +4436,38 @@ function raid.ensureStashOpen()
 		return raid.stashVisible()
 	end
 
+	-- Jangan menekan T beruntun: T adalah toggle.
+	--
+	-- Bila percobaan sebelumnya baru saja dilakukan, tunggu dulu supaya
+	-- tekanan tidak menutup apa yang baru dibuka.
+	local now = os.clock()
+	if now - (raid.lastTapT or 0) < 1.5 then
+		task.wait(1.5 - (now - (raid.lastTapT or 0)))
+	end
+	raid.lastTapT = os.clock()
+
 	-- Stash belum ada/tertutup: tekan T.
 	local ok, how = raid.pressKey(Enum.KeyCode.T)
 	logForge("Tas: tekan T (" .. tostring(how) .. ")")
 	if not ok then return false end
 
-	-- Tunggu Stash muncul.
+	-- Tunggu Stash muncul. Diberi waktu lebih panjang karena menu game
+	-- kadang butuh beberapa detik untuk merender Stash.
 	local t0 = os.clock()
-	while os.clock() - t0 < 2.5 do
+	while os.clock() - t0 < 4 do
 		if raid.stashVisible() then break end
-		task.wait(0.1)
+		task.wait(0.15)
 	end
 	if not raid.stashVisible() then
 		logForge("Tas: T ditekan tetapi Stash tidak terdeteksi terbuka")
 		return false
 	end
+	logForge("Tas: terbuka")
 
 	-- Pilih tab All, lalu tunggu item tiket dirender.
 	raid.selectStashTab("All")
 	local t1 = os.clock()
-	while os.clock() - t1 < 2.5 do
+	while os.clock() - t1 < 3 do
 		if raid.readTicketFresh() then return true end
 		task.wait(0.15)
 	end
@@ -4468,6 +4480,21 @@ end
 -- Kenapa dipisah dari refreshTicket: membuka tas butuh beberapa detik
 -- (tekan T, tunggu Stash, pilih tab). refreshTicket dipakai di banyak
 -- tempat termasuk yang tidak bisa menunggu, jadi ia harus bebas yield.
+-- Versi yang BOLEH YIELD: buka tas bila perlu, lalu baca tiket.
+-- Dipanggil HANYA dari task.spawn/loop yang memang bisa menunggu.
+--
+-- KUNCI PENTING: hanya SATU pemanggil yang boleh membuka tas.
+--
+-- Bukti bug nyata (forge_debug.log 14:14:46):
+--   Tas: tekan T (VIM)
+--   Tas: tekan T (VIM)          <- dua pemanggil hampir bersamaan
+--   Tas: T ditekan tetapi Stash tidak terdeteksi terbuka
+-- T adalah TOGGLE: tekanan pertama membuka, kedua langsung menutup.
+-- Karena dua loop memanggil fungsi ini berbarengan, tas tidak pernah
+-- sempat terbuka dan siklus berputar tanpa akhir.
+--
+-- Dengan penjaga ini, pemanggil kedua langsung memakai hasil pemanggil
+-- pertama (atau menunggu singkat) alih-alih menekan T lagi.
 function raid.openStashForTicket()
 	if not raid.onIsland() then return nil end
 
@@ -4475,17 +4502,37 @@ function raid.openStashForTicket()
 	local n = raid.readTicket()
 	if n then return n end
 
-	if not raid.ensureStashOpen() then return nil end
-
-	local n2 = raid.readTicketFresh()
-	if n2 then
-		raid.rememberIslandTiket(n2)
-		raid.tiket = n2
-		logForge(string.format("Tiket: %d / %d (dibaca setelah buka tas)",
-			n2, tonumber(cfg.targetTiket) or 7))
-		return n2
+	if raid.stashBusy then
+		-- Pemanggil lain sedang membuka tas. Tunggu sebentar lalu baca.
+		local t0 = os.clock()
+		while raid.stashBusy and os.clock() - t0 < 6 do
+			task.wait(0.2)
+		end
+		local v = raid.readTicket()
+		if v then return v end
+		if raid.stashBusy then return nil end
 	end
-	return nil
+
+	raid.stashBusy = true
+	local ok, res = pcall(function()
+		if not raid.ensureStashOpen() then return nil end
+		local n2 = raid.readTicketFresh()
+		if n2 then
+			raid.rememberIslandTiket(n2)
+			raid.tiket = n2
+			logForge(string.format("Tiket: %d / %d (dibaca setelah buka tas)",
+				n2, tonumber(cfg.targetTiket) or 7))
+			return n2
+		end
+		return nil
+	end)
+	raid.stashBusy = false
+
+	if not ok then
+		logForge("Tas: error saat membuka - " .. tostring(res))
+		return nil
+	end
+	return res
 end
 
 -- Tutup tas bila sedang terbuka, supaya menu tidak menghalangi gerak.
@@ -5364,6 +5411,17 @@ end
 -- "Asura's Incarnate" mengandung "incarnate"), bos tetap tidak dijadikan
 -- target raid.
 function raid.isAsuraBoss(name)
+	-- DI ARENA RAID, Asura's Incarnate adalah MUSUH SAH.
+	--
+	-- Bukti lapangan: wave 10 punya DUA bos, yaitu Golem dan Asura.
+	-- Versi sebelumnya menyaring semua nama "asura"/"incarnate" tanpa
+	-- melihat tempat, sehingga setelah Golem mati tidak ada target lagi:
+	-- karakter berhenti menyerang dan akhirnya mati.
+	--
+	-- Penyaringan ini hanya diperlukan di arena Asura, karena di sana
+	-- bos Asura bisa terbaca sebagai "mob raid" oleh mesin raid.
+	if raid.inRaidPlace() then return false end
+
 	local n = string.lower(name or "")
 	if string.find(n, "incarnate", 1, true) then return true end
 	if string.find(n, "asura", 1, true) then
@@ -5434,22 +5492,39 @@ function raid.countMobs(rootPos, radius)
 end
 
 
+-- Apakah nama ini TARGET SAH di arena raid?
+--
+-- Wave 10 punya DUA bos: Golem dan Asura's Incarnate. Karena "asura" dan
+-- "incarnate" sengaja TIDAK ada di RAID_KEYWORDS (agar bos Asura tidak
+-- dikejar mesin raid di arena Asura), keduanya harus diizinkan secara
+-- KHUSUS saat kita berada di place raid.
+--
+-- Bukti lapangan: golem mati duluan -> Asura diabaikan -> tidak ada target
+-- -> karakter berhenti menyerang lalu mati.
+function raid.isRaidTarget(name)
+	local lower = string.lower(name or "")
+	for _, kw in ipairs(RAID_KEYWORDS) do
+		if string.find(lower, kw, 1, true) then return true end
+	end
+	-- Di arena raid, Asura's Incarnate adalah musuh sah.
+	if raid.inRaidPlace() then
+		if string.find(lower, "asura", 1, true)
+			or string.find(lower, "incarnate", 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
 function raid.scanContainer(container, rootPos, radius, best, bestDist)
 	if not container then return best, bestDist end
 	for _, obj in ipairs(container:GetChildren()) do
 		if obj:IsA("Model") then
 			local hum = obj:FindFirstChildOfClass("Humanoid")
 			local part = obj:FindFirstChild("Head") or obj:FindFirstChild("HumanoidRootPart")
-			if hum and part and hum.Health > 0 and not raid.isDummy(obj.Name) then
-				local lower = string.lower(obj.Name)
-				local isTarget = false
-				for _, kw in ipairs(RAID_KEYWORDS) do
-					if string.find(lower, kw, 1, true) then
-						isTarget = true
-						break
-					end
-				end
-				if isTarget then
+			if hum and part and hum.Health > 0 and not raid.isDummy(obj.Name)
+				and not raid.isAsuraBoss(obj.Name) then
+				if raid.isRaidTarget(obj.Name) then
 					local mobPos = part.Position
 					if math.abs(rootPos.Y - mobPos.Y) <= raid.maxHeightDiff then
 						local d = (rootPos - mobPos).Magnitude
@@ -5492,15 +5567,7 @@ function raid.findMob(rootPos, radius)
 			local part = obj:FindFirstChild("Head") or obj:FindFirstChild("HumanoidRootPart")
 			if hum and part and hum.Health > 0 and not raid.isDummy(obj.Name)
 				and not raid.isAsuraBoss(obj.Name) then
-				local lower = string.lower(obj.Name)
-				local isTarget = false
-				for _, kw in ipairs(RAID_KEYWORDS) do
-					if string.find(lower, kw, 1, true) then
-						isTarget = true
-						break
-					end
-				end
-				if isTarget then
+				if raid.isRaidTarget(obj.Name) then
 					local mobPos = part.Position
 					if math.abs(rootPos.Y - mobPos.Y) <= raid.maxHeightDiff then
 						local d = (rootPos - mobPos).Magnitude
