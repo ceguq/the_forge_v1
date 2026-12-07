@@ -4271,6 +4271,232 @@ function raid.findStash()
 	return node
 end
 
+-- ------------------------------------------------------------
+-- BUKA TAS OTOMATIS
+-- ------------------------------------------------------------
+-- Stash hanya dibuat game saat menunya dibuka. Tanpa ini, Auto Raid
+-- berhenti di "menunggu tiket terbaca" dan tidak maju selama ditinggal
+-- tidur.
+--
+-- Dikonfirmasi pemain (tools/buka_tas.lua): tas dibuka dengan tombol
+-- keyboard "T", dan isi item ada di tab "All". Struktur terverifikasi:
+--   PlayerGui.Menu > Frame > Frame > Menus > Stash > TabBar > Tabs
+-- Tab tidak punya teks, namanya dari nama node: All, Ore, Essence,
+-- Quest, Rune, Consumable.
+
+-- Apakah objek ini benar-benar terlihat (rantai Visible/Enabled)?
+function raid.guiVisible(obj)
+	if not obj then return false end
+	local node, depth = obj, 0
+	while node and node ~= game and depth < 14 do
+		local okV, v = pcall(function() return node.Visible end)
+		if okV and v == false then return false end
+		local okE, e = pcall(function() return node.Enabled end)
+		if okE and e == false then return false end
+		node = node.Parent
+		depth = depth + 1
+	end
+	return true
+end
+
+-- Tekan tombol keyboard sungguhan. VIM dulu (paling mirip pemain),
+-- cadangan API executor.
+--
+-- CATATAN: pcall membungkus pemanggilan VIM yang berisi task.wait.
+-- Bila executor melarang yield di dalam pcall, pcall mengembalikan
+-- false walaupun tombolnya sudah terkirim. Karena itu hasil pcall
+-- TIDAK dipakai sebagai satu-satunya penentu: keberadaan API-nya yang
+-- menentukan, dan kegagalan di dalamnya hanya dicatat.
+function raid.pressKey(keyCode)
+	local vim = game:GetService("VirtualInputManager")
+	if vim and type(vim.SendKeyEvent) == "function" then
+		local okDown, errDown = pcall(function()
+			vim:SendKeyEvent(true, keyCode, false, game)
+		end)
+		local okUp, errUp = pcall(function()
+			vim:SendKeyEvent(false, keyCode, false, game)
+		end)
+		if okDown and okUp then return true, "VIM" end
+		-- Sudah dicoba; jangan langsung menyerah bila hanya satu yang
+		-- gagal, karena tombol mungkin tetap terkirim.
+		logForge(string.format("Tas: VIM SendKeyEvent error (down=%s up=%s)",
+			tostring(errDown), tostring(errUp)))
+		if okDown or okUp then return true, "VIM(sebagian)" end
+	end
+	if type(keypress) == "function" then
+		local ok = pcall(keypress, keyCode)
+		if ok then return true, "keypress" end
+	end
+	return false, "tidak ada API keyboard"
+end
+
+-- Stash ada DAN terlihat.
+function raid.stashVisible()
+	local s = raid.findStash()
+	if not s then return false end
+	return raid.guiVisible(s)
+end
+
+-- Cari tombol tab di dalam Stash. Tab tidak berlabel teks, jadi dicocokkan
+-- lewat nama node ("All", "Ore", ...).
+local function raidFindTab(name)
+	local stash = raid.findStash()
+	if not stash then return nil end
+
+	local container
+	pcall(function()
+		local tb = stash:FindFirstChild("TabBar", true)
+		if tb then container = tb:FindFirstChild("Tabs", true) or tb end
+	end)
+	if not container then return nil end
+
+	local want = string.lower(name)
+	local partial
+	local ok, list = pcall(function() return container:GetDescendants() end)
+	if not ok then return nil end
+	for _, d in ipairs(list) do
+		local isBtn = false
+		pcall(function() isBtn = d:IsA("GuiButton") end)
+		if isBtn and raid.guiVisible(d) then
+			local nm = string.lower(tostring(d.Name))
+			local txt = ""
+			pcall(function()
+				if type(d.Text) == "string" then txt = string.lower(d.Text) end
+			end)
+			if nm == want or txt == want then return d end
+			if not partial and (nm:find(want, 1, true) or txt:find(want, 1, true)) then
+				partial = d
+			end
+		end
+	end
+	return partial
+end
+
+-- Pilih tab (mis. "All"). Mengembalikan true bila tombolnya ditemukan dan
+-- kliknya diterima.
+function raid.selectStashTab(name)
+	local tab = raidFindTab(name)
+	if not tab then return false, "tab tidak ditemukan" end
+
+	-- 1. Picu handler GUI langsung.
+	if type(getconnections) == "function" then
+		for _, sigName in ipairs({ "MouseButton1Click", "Activated" }) do
+			local ok, conns = pcall(getconnections, tab[sigName])
+			if ok and type(conns) == "table" and #conns > 0 then
+				for _, c in ipairs(conns) do
+					pcall(function()
+						if type(c.Function) == "function" then c.Function() end
+					end)
+				end
+				return true, "sinyal " .. sigName
+			end
+		end
+	end
+
+	-- 2. Klik sintetis.
+	local path = raid.clickButton(tab)
+	if path then return true, path end
+	return false, "klik gagal"
+end
+
+-- Pastikan tas terbuka dan tab item aktif. Mengembalikan true bila Stash
+-- terlihat dan tiket bisa dibaca.
+--
+-- Dipanggil HANYA saat di pulau (Stash tidak ada di arena raid).
+function raid.ensureStashOpen()
+	if raid.stashVisible() then
+		-- Sudah terbuka. Pastikan tab yang menampilkan semua item aktif,
+		-- karena tab yang salah membuat item tiket tidak dirender.
+		if not raid.readTicketFresh() then
+			raid.selectStashTab("All")
+			task.wait(0.35)
+		end
+		return raid.stashVisible()
+	end
+
+	-- Stash belum ada/tertutup: tekan T.
+	local ok, how = raid.pressKey(Enum.KeyCode.T)
+	logForge("Tas: tekan T (" .. tostring(how) .. ")")
+	if not ok then return false end
+
+	-- Tunggu Stash muncul.
+	local t0 = os.clock()
+	while os.clock() - t0 < 2.5 do
+		if raid.stashVisible() then break end
+		task.wait(0.1)
+	end
+	if not raid.stashVisible() then
+		logForge("Tas: T ditekan tetapi Stash tidak terdeteksi terbuka")
+		return false
+	end
+
+	-- Pilih tab All, lalu tunggu item tiket dirender.
+	raid.selectStashTab("All")
+	local t1 = os.clock()
+	while os.clock() - t1 < 2.5 do
+		if raid.readTicketFresh() then return true end
+		task.wait(0.15)
+	end
+	return true
+end
+
+-- Versi yang BOLEH YIELD: buka tas bila perlu, lalu baca tiket.
+-- Dipanggil HANYA dari task.spawn/loop yang memang bisa menunggu.
+--
+-- Kenapa dipisah dari refreshTicket: membuka tas butuh beberapa detik
+-- (tekan T, tunggu Stash, pilih tab). refreshTicket dipakai di banyak
+-- tempat termasuk yang tidak bisa menunggu, jadi ia harus bebas yield.
+function raid.openStashForTicket()
+	if not raid.onIsland() then return nil end
+
+	-- Sudah terbaca tanpa membuka apa pun.
+	local n = raid.readTicket()
+	if n then return n end
+
+	if not raid.ensureStashOpen() then return nil end
+
+	local n2 = raid.readTicketFresh()
+	if n2 then
+		raid.rememberIslandTiket(n2)
+		raid.tiket = n2
+		logForge(string.format("Tiket: %d / %d (dibaca setelah buka tas)",
+			n2, tonumber(cfg.targetTiket) or 7))
+		return n2
+	end
+	return nil
+end
+
+-- Tutup tas bila sedang terbuka, supaya menu tidak menghalangi gerak.
+function raid.closeStashIfOpen()
+	if not raid.stashVisible() then return end
+	pcall(raid.pressKey, Enum.KeyCode.T)
+	task.wait(0.4)
+	logForge("Tas: ditutup sebelum bergerak")
+end
+
+-- Baca tiket tanpa memakai cache, untuk memverifikasi isi tab.
+function raid.readTicketFresh()
+	local stash = raid.findStash()
+	if not stash then return nil end
+	local ok, list = pcall(function() return stash:GetDescendants() end)
+	if not ok then return nil end
+	for _, obj in ipairs(list) do
+		local isLabel = false
+		pcall(function() isLabel = obj:IsA("TextLabel") end)
+		if isLabel and obj.Name == "ItemName" then
+			local name = string.lower(((obj.Text or "")):gsub("[%s_]", ""))
+			if name:find("raidticket", 1, true) then
+				local qty = obj.Parent and obj.Parent:FindFirstChild("Quantity", true)
+				if qty and qty:IsA("TextLabel") then
+					local n = raid.parseQty(qty.Text)
+					if n then return n end
+				end
+			end
+		end
+	end
+	return nil
+end
+
 -- Parse teks Quantity: "4" / "4/7" / "x4" / "1,234" / "1.2K".
 -- Untuk "4/7" diambil angka pertama (dimiliki).
 function raid.parseQty(text)
@@ -4747,6 +4973,12 @@ function raid.refreshTicket()
 			raid.rememberIslandTiket(n)
 			return n, "pulau"
 		end
+		-- TIDAK membuka tas di sini.
+		--
+		-- refreshTicket harus BEBAS YIELD: ia dipanggil juga dari tempat
+		-- yang tidak bisa menunggu, dan membuka tas memerlukan beberapa
+		-- detik. Pembukaan tas ditangani terpisah oleh
+		-- raid.openStashForTicket() yang dipanggil dari loop (boleh yield).
 		return nil, "pulau"
 	end
 
@@ -5531,6 +5763,14 @@ function raidStart()
 			local lastValue
 			while raid.running and raid.token == myToken do
 				local n, source = raid.refreshTicket()
+
+				-- Di pulau, bila belum terbaca: buka tas sendiri.
+				-- Loop ini boleh menunggu, jadi aman.
+				if n == nil and source == "pulau" then
+					n = raid.openStashForTicket()
+					if n then source = "pulau" end
+				end
+
 				raid.tiket = n
 				raid.tiketAt = os.clock()
 
@@ -5622,6 +5862,14 @@ function raidStart()
 				-- Nilai tiket diambil SEGAR tiap putaran loop, bukan dari
 				-- raid.tiket yang bisa tertinggal dari putaran sebelumnya.
 				local tiket, sumber = raid.refreshTicket()
+
+				-- Belum terbaca di pulau: buka tas sendiri. Gerbang ini
+				-- berjalan di dalam task.spawn, jadi boleh menunggu.
+				if tiket == nil and sumber == "pulau" then
+					tiket = raid.openStashForTicket()
+					if tiket then sumber = "pulau" end
+				end
+
 				raid.tiket = tiket
 				local target = tonumber(cfg.targetTiket) or 7
 
@@ -5650,6 +5898,9 @@ function raidStart()
 							"Auto Raid: tiket %d >= %d, berangkat dari pulau",
 							tiket, target))
 						pcall(raid.stopFarmAsura)
+						-- Tutup tas sebelum bergerak: menu terbuka bisa
+						-- menghalangi klik dan membuat rute tersendat.
+						pcall(raid.closeStashIfOpen)
 						break
 					end
 					-- Bukan di pulau (mis. arena Asura): tiket sudah cukup,
